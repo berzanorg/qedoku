@@ -1,0 +1,86 @@
+{
+  description = "The fastest formally verified 9x9 Sudoku solver";
+
+  inputs.nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.zst";
+
+  outputs = {
+    self,
+    nixpkgs,
+  }: let
+    inherit (nixpkgs) lib;
+    systems = [
+      "aarch64-darwin"
+      "aarch64-linux"
+      "x86_64-linux"
+    ];
+    eachSystem = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+  in {
+    checks = eachSystem (pkgs: {
+      formatting = self.formatter.${pkgs.stdenv.hostPlatform.system}.check self;
+    });
+
+    devShells = eachSystem (pkgs: {
+      default = pkgs.mkShellNoCC {
+        packages =
+          [
+            pkgs.abc-verifier
+            pkgs.alive2
+            pkgs.bitwuzla
+            pkgs.haskellPackages.cryptol
+            pkgs.hyperfine
+            pkgs.lean4
+            pkgs.llvm
+            pkgs.yices
+            pkgs.z3
+            pkgs.zig
+            self.formatter.${pkgs.stdenv.hostPlatform.system}
+          ]
+          # This skips saw-tools on platforms nixpkgs does not package.
+          ++ lib.optionals (lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.saw-tools) [
+            pkgs.saw-tools
+          ];
+      };
+    });
+
+    formatter = eachSystem (
+      pkgs:
+        pkgs.treefmt.withConfig {
+          runtimeInputs = [
+            pkgs.alejandra
+            pkgs.gitMinimal
+            pkgs.rumdl
+            pkgs.zig
+          ];
+          settings = {
+            on-unmatched = "fatal";
+            excludes = [
+              "flake.lock"
+            ];
+            formatter.alejandra = {
+              command = "alejandra";
+              includes = ["*.nix"];
+            };
+            formatter.rumdl = {
+              command = "rumdl";
+              options = [
+                "fmt"
+                "--no-config"
+                "--no-cache"
+                "--config=line-length = 100"
+                "--config=MD013.reflow = true"
+              ];
+              includes = ["*.md"];
+            };
+            formatter.zig = {
+              command = "zig";
+              options = ["fmt"];
+              includes = [
+                "*.zig"
+                "*.zon"
+              ];
+            };
+          };
+        }
+    );
+  };
+}
