@@ -97,6 +97,11 @@ pub fn build(b: *std.Build) void {
         "kernels-optimized.ll",
     );
 
+    // Strip LLVM 22 attributes that Alive2 21 does not parse yet.
+    const strip_attrs_cmd = b.addSystemCommand(&.{ "sed", "s/ nocreateundeforpoison//g" });
+    strip_attrs_cmd.addFileArg(kernels_optimized_ir);
+    const kernels_optimized_compat_ir = strip_attrs_cmd.captureStdOut(.{});
+
     const validate_cmd = b.addSystemCommand(&.{
         "alive-tv",
         // Assume valid arguments and unroll 9-cell loops so Alive2 finishes cleanly.
@@ -106,7 +111,7 @@ pub fn build(b: *std.Build) void {
         "--tgt-unroll=9",
     });
     validate_cmd.addFileArg(kernels_unoptimized_ir);
-    validate_cmd.addFileArg(kernels_optimized_ir);
+    validate_cmd.addFileArg(kernels_optimized_compat_ir);
     const validate_step = b.step("validate", "Validate LLVM IR optimizations");
     validate_step.dependOn(&validate_cmd.step);
 }

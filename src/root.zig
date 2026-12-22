@@ -21,6 +21,7 @@ pub const scanNakedSingles = kernels.scanNakedSingles;
 pub const scanBivalue = kernels.scanBivalue;
 pub const findFirstCell = kernels.findFirstCell;
 pub const cellCandidates = kernels.cellCandidates;
+pub const scanHiddenSinglesForDigit = kernels.scanHiddenSinglesForDigit;
 
 const cell_masks: [cell_count][4]u32 align(16) = blk: {
     var masks: [cell_count][4]u32 = undefined;
@@ -119,6 +120,41 @@ pub fn propagateNakedSingles(state: *State) callconv(.c) bool {
     }
 }
 
+fn tryHiddenSingleDigit(status: StepStatus, state: *State, digit: u8) callconv(.c) StepStatus {
+    if (status != .done) return status;
+    if (digit < 1 or digit > side_length) return .contradiction;
+
+    const candidates: BandVec = state.candidates[digit - 1];
+    const assigned: BandVec = state.assigned;
+    const singles = scanHiddenSinglesForDigit(candidates, assigned);
+    const cell = findFirstCell(singles);
+    if (cell == cell_count) return .done;
+    if (!assignCell(state, cell, digit)) return .contradiction;
+    return .progress;
+}
+
+/// Assigns one unassigned hidden single, reporting progress, completion, or contradiction.
+pub fn stepHiddenSingle(state: *State) callconv(.c) StepStatus {
+    if (hasContradiction(state)) return .contradiction;
+
+    var status: StepStatus = .done;
+    for (0..side_length) |d| {
+        status = tryHiddenSingleDigit(status, state, @intCast(d + 1));
+    }
+    return status;
+}
+
+/// Repeatedly assigns hidden singles until none remain or a contradiction is found.
+pub fn propagateHiddenSingles(state: *State) callconv(.c) bool {
+    while (true) {
+        switch (stepHiddenSingle(state)) {
+            .progress => {},
+            .done => return true,
+            .contradiction => return false,
+        }
+    }
+}
+
 /// Reports whether `solution` is a complete valid Sudoku grid matching every clue in `puzzle`.
 pub fn isValidSolution(puzzle: *const Grid, solution: *const Grid) callconv(.c) bool {
     for (0..side_length) |unit| {
@@ -138,6 +174,8 @@ comptime {
     @export(&initState, .{ .name = "qedoku_init_state" });
     @export(&stepNakedSingle, .{ .name = "qedoku_step_naked_single" });
     @export(&propagateNakedSingles, .{ .name = "qedoku_propagate_naked_singles" });
+    @export(&stepHiddenSingle, .{ .name = "qedoku_step_hidden_single" });
+    @export(&propagateHiddenSingles, .{ .name = "qedoku_propagate_hidden_singles" });
 }
 
 test "isValidSolution accepts valid solutions and rejects invalid ones" {
@@ -209,6 +247,24 @@ test "propagateNakedSingles solves forced cells and detects contradictions" {
     state.candidates[kernels.test_valid_solution[0] - 1][0] &= ~@as(u32, 1);
     try std.testing.expectEqual(StepStatus.contradiction, stepNakedSingle(&state));
     try std.testing.expect(!propagateNakedSingles(&state));
+}
+
+test "propagateHiddenSingles assigns hidden singles and detects contradictions" {
+    var state: State = .{
+        .candidates = @splat(@as([4]u32, all_cells_mask)),
+        .assigned = @splat(0),
+    };
+    // Leave digit 1 only in cell 0 of row 0 while cell 0 still has all 9 candidates.
+    state.candidates[0][0] &= ~@as(u32, 0x1FE);
+
+    try std.testing.expectEqual(StepStatus.done, stepNakedSingle(&state));
+    try std.testing.expectEqual(StepStatus.progress, stepHiddenSingle(&state));
+    try std.testing.expectEqual(@as(u16, 1 << 0), cellCandidates(&state, 0));
+    try std.testing.expect(propagateHiddenSingles(&state));
+
+    state.candidates[0][0] &= ~@as(u32, 1);
+    try std.testing.expectEqual(StepStatus.contradiction, stepHiddenSingle(&state));
+    try std.testing.expect(!propagateHiddenSingles(&state));
 }
 
 test {

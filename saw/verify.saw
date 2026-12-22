@@ -189,3 +189,52 @@ step_naked_single_ov <- llvm_verify bitcode "root.stepNakedSingle"
     [has_contradiction_ov, scan_naked_singles_ov, find_first_cell_ov, cell_candidates_ov, assign_cell_ov]
     false step_naked_single_spec
     (w4_unint_z3 ["hasContradiction", "scanNakedSingles", "findFirstCell", "cellCandidates", "assignCell"]);
+
+let scan_hidden_singles_for_digit_spec = do {
+    candidates <- llvm_fresh_var "candidates" band_vec_t;
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    llvm_execute_func [llvm_term candidates, llvm_term assigned];
+    llvm_return (llvm_term {{ scanHiddenSinglesForDigit candidates assigned }});
+};
+
+scan_hidden_singles_for_digit_ov <- llvm_verify bitcode "kernels.scanHiddenSinglesForDigit" [] false
+    scan_hidden_singles_for_digit_spec (w4_unint_z3 []);
+
+let try_hidden_single_digit_spec = do {
+    status <- llvm_fresh_var "status" (llvm_int 8);
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    digit <- llvm_fresh_var "digit" (llvm_int 8);
+
+    llvm_execute_func [llvm_term status, state_ptr, llvm_term digit];
+
+    let result = {{ tryHiddenSingleDigit (status, (candidates, assigned)) digit }};
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term {{ result.1.0 }}, llvm_term {{ result.1.1 }}]);
+    llvm_return (llvm_term {{ result.0 }});
+};
+
+try_hidden_single_digit_ov <- llvm_verify bitcode "root.tryHiddenSingleDigit"
+    [scan_hidden_singles_for_digit_ov, find_first_cell_ov, assign_cell_ov]
+    false try_hidden_single_digit_spec
+    (w4_unint_z3 ["scanHiddenSinglesForDigit", "findFirstCell", "assignCell"]);
+
+let step_hidden_single_spec = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    llvm_execute_func [state_ptr];
+
+    let result = {{ stepHiddenSingle (candidates, assigned) }};
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term {{ result.1.0 }}, llvm_term {{ result.1.1 }}]);
+    llvm_return (llvm_term {{ result.0 }});
+};
+
+step_hidden_single_ov <- llvm_verify bitcode "root.stepHiddenSingle"
+    [has_contradiction_ov, try_hidden_single_digit_ov]
+    false step_hidden_single_spec
+    (w4_unint_z3 ["hasContradiction", "tryHiddenSingleDigit"]);

@@ -26,6 +26,11 @@ pub const StepStatus = enum(u8) {
 // Bits 1 through 9 set, representing a complete set of Sudoku digits.
 const full_digit_mask: u16 = 0x3FE;
 
+const row_bits: u32 = 0x0000_01FF;
+const box_0_bits: u32 = 0x001C_0E07;
+const box_1_bits: u32 = box_0_bits << 3;
+const box_2_bits: u32 = box_0_bits << 6;
+
 // Lookup tables avoid runtime division and modulo in the box validator.
 const box_starts: [side_length]u8 = .{ 0, 3, 6, 27, 30, 33, 54, 57, 60 };
 const box_offsets: [side_length]u8 = .{ 0, 1, 2, 9, 10, 11, 18, 19, 20 };
@@ -209,6 +214,42 @@ pub fn cellCandidates(state: *const State, cell: u8) callconv(.c) u16 {
     return mask;
 }
 
+inline fn keepSingleBit(v: BandVec) BandVec {
+    const zero: BandVec = @splat(0);
+    const one: BandVec = @splat(1);
+    return @select(u32, (v & (v -% one)) == zero, v, zero);
+}
+
+/// Returns the bitmask of unassigned hidden singles for one digit across all rows, boxes, and columns.
+pub fn scanHiddenSinglesForDigit(candidates: BandVec, assigned: BandVec) callconv(.c) BandVec {
+    const row_mask: BandVec = @splat(row_bits);
+    const r0 = candidates & row_mask;
+    const r1 = (candidates >> @splat(9)) & row_mask;
+    const r2 = (candidates >> @splat(18)) & row_mask;
+
+    const row_singles = keepSingleBit(r0) |
+        (keepSingleBit(r1) << @splat(9)) |
+        (keepSingleBit(r2) << @splat(18));
+
+    const box_singles = keepSingleBit(candidates & @as(BandVec, @splat(box_0_bits))) |
+        keepSingleBit(candidates & @as(BandVec, @splat(box_1_bits))) |
+        keepSingleBit(candidates & @as(BandVec, @splat(box_2_bits)));
+
+    const band_one = r0 | r1 | r2;
+    const band_two = (r0 & r1) | ((r0 | r1) & r2);
+    const o0 = band_one[0];
+    const o1 = band_one[1];
+    const o2 = band_one[2];
+    const col_one = o0 | o1 | o2;
+    const col_two = band_two[0] | band_two[1] | band_two[2] | (o0 & o1) | ((o0 | o1) & o2);
+    const col_unique = col_one & ~col_two;
+    const col_band = col_unique | (col_unique << 9) | (col_unique << 18);
+    const col_singles = candidates & @as(BandVec, @splat(col_band));
+
+    const unassigned = ~assigned & all_cells_mask;
+    return (row_singles | box_singles | col_singles) & unassigned;
+}
+
 comptime {
     @export(&isValidRow, .{ .name = "qedoku_is_valid_row" });
     @export(&isValidColumn, .{ .name = "qedoku_is_valid_column" });
@@ -220,6 +261,7 @@ comptime {
     @export(&scanBivalue, .{ .name = "qedoku_scan_bivalue" });
     @export(&findFirstCell, .{ .name = "qedoku_find_first_cell" });
     @export(&cellCandidates, .{ .name = "qedoku_cell_candidates" });
+    @export(&scanHiddenSinglesForDigit, .{ .name = "qedoku_scan_hidden_singles_for_digit" });
 }
 
 pub const test_valid_solution: Grid = .{
@@ -351,4 +393,23 @@ test "findFirstCell and cellCandidates extract cell indices and candidate masks"
         if (d != 4) state.candidates[d][1] &= ~@as(u32, 1 << 3);
     }
     try std.testing.expectEqual(@as(u16, 1 << 4), cellCandidates(&state, 30));
+}
+
+test "scanHiddenSinglesForDigit finds row, box, and column hidden singles" {
+    const empty: BandVec = @splat(0);
+    try std.testing.expectEqual(empty, scanHiddenSinglesForDigit(all_cells_mask, empty));
+
+    // Only cell 0 in row 0, while rows 1 and 2 have two candidates each.
+    const row_only: BandVec = .{ (1 << 0) | (1 << 9) | (1 << 10) | (1 << 18) | (1 << 19), 0, 0, 0 };
+    try std.testing.expectEqual(@as(BandVec, .{ 1 << 0, 0, 0, 0 }), scanHiddenSinglesForDigit(row_only, empty));
+
+    // Only cell 0 in box 0, while cell 3 shares row 0 and cell 27 shares column 0.
+    const box_only: BandVec = .{ (1 << 0) | (1 << 3), (1 << 0) | (1 << 3), 0, 0 };
+    try std.testing.expectEqual(@as(BandVec, .{ (1 << 0) | (1 << 3), (1 << 0) | (1 << 3), 0, 0 }), scanHiddenSinglesForDigit(box_only, empty));
+
+    // Only cell 54 in column 0, while row 6 and box 6 have multiple candidates.
+    const col_only: BandVec = .{ 0, 0, (1 << 0) | (1 << 1) | (1 << 2), 0 };
+    try std.testing.expectEqual(@as(BandVec, .{ 0, 0, (1 << 0) | (1 << 1) | (1 << 2), 0 }), scanHiddenSinglesForDigit(col_only, empty));
+
+    try std.testing.expectEqual(empty, scanHiddenSinglesForDigit(row_only, .{ 1 << 0, 0, 0, 0 }));
 }

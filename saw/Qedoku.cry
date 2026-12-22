@@ -206,3 +206,61 @@ stepNakedSingle state =
     mask = cellCandidates state cell
     digit = ctz16 mask + 1
     (ok, nextState) = assignCell state cell digit
+
+rowBits : [32]
+rowBits = 0x000001ff
+
+box0Bits : [32]
+box0Bits = 0x001c0e07
+
+box1Bits : [32]
+box1Bits = box0Bits << 3
+
+box2Bits : [32]
+box2Bits = box0Bits << 6
+
+keepSingleBit : BandVec -> BandVec
+keepSingleBit v = [ if (w && (w - 1)) == 0 then w else 0 | w <- v ]
+
+scanHiddenSinglesForDigit : BandVec -> BandVec -> BandVec
+scanHiddenSinglesForDigit candidates assigned =
+    (rowSingles || boxSingles || colSingles) && (~assigned) && allCellsMask
+  where
+    r0 = [ w && rowBits | w <- candidates ]
+    r1 = [ (w >> 9) && rowBits | w <- candidates ]
+    r2 = [ (w >> 18) && rowBits | w <- candidates ]
+    rowSingles =
+        keepSingleBit r0 ||
+        [ w << 9 | w <- keepSingleBit r1 ] ||
+        [ w << 18 | w <- keepSingleBit r2 ]
+    boxSingles =
+        keepSingleBit [ w && box0Bits | w <- candidates ] ||
+        keepSingleBit [ w && box1Bits | w <- candidates ] ||
+        keepSingleBit [ w && box2Bits | w <- candidates ]
+    bandOne = r0 || r1 || r2
+    bandTwo = (r0 && r1) || ((r0 || r1) && r2)
+    o0 = bandOne @ 0
+    o1 = bandOne @ 1
+    o2 = bandOne @ 2
+    colOne = o0 || o1 || o2
+    colTwo = (bandTwo @ 0) || (bandTwo @ 1) || (bandTwo @ 2) || (o0 && o1) || ((o0 || o1) && o2)
+    colUnique = colOne && (~colTwo)
+    colBand = colUnique || (colUnique << 9) || (colUnique << 18)
+    colSingles = [ w && colBand | w <- candidates ]
+
+tryHiddenSingleDigit : ([8], State) -> [8] -> ([8], State)
+tryHiddenSingleDigit (status, (candidates, assigned)) digit =
+    if status != stepDone then (status, (candidates, assigned))
+    else if ~(isValidDigit digit) then (stepContradiction, (candidates, assigned))
+    else if cell == 81 then (stepDone, (candidates, assigned))
+    else if ok then (stepProgress, nextState)
+    else (stepContradiction, nextState)
+  where
+    singles = scanHiddenSinglesForDigit (candidates @ (digit - 1)) assigned
+    cell = findFirstCell singles
+    (ok, nextState) = assignCell (candidates, assigned) cell digit
+
+stepHiddenSingle : State -> ([8], State)
+stepHiddenSingle state =
+    if hasContradiction state then (stepContradiction, state)
+    else foldl tryHiddenSingleDigit (stepDone, state) [1..9]
