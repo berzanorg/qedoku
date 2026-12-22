@@ -264,3 +264,91 @@ stepHiddenSingle : State -> ([8], State)
 stepHiddenSingle state =
     if hasContradiction state then (stepContradiction, state)
     else foldl tryHiddenSingleDigit (stepDone, state) [1..9]
+
+triadBits : [32]
+triadBits = 0x00000049
+
+boxCol0Bits : [32]
+boxCol0Bits = 0x00000007
+
+boxCol1Bits : [32]
+boxCol1Bits = 0x00000038
+
+boxCol2Bits : [32]
+boxCol2Bits = 0x000001c0
+
+expandTriads : BandVec -> BandVec
+expandTriads t = [ w || (w << 1) || (w << 2) | w <- t ]
+
+otherTriads : BandVec -> BandVec
+otherTriads t = [ ((w << 3) || (w << 6) || (w >> 3) || (w >> 6)) && triadBits | w <- t ]
+
+otherColsInBox : [32] -> [32]
+otherColsInBox cols =
+    (left << 1) || (left << 2) || (mid >> 1) || (mid << 1) || (right >> 2) || (right >> 1)
+  where
+    left = cols && 0x00000049
+    mid = cols && 0x00000092
+    right = cols && 0x00000124
+
+reduceBoxLineForDigit : BandVec -> BandVec
+reduceBoxLineForDigit candidates =
+    candidates && (~(rowClear || colClear))
+  where
+    r0 = [ w && rowBits | w <- candidates ]
+    r1 = [ (w >> 9) && rowBits | w <- candidates ]
+    r2 = [ (w >> 18) && rowBits | w <- candidates ]
+    m0 = [ (w || (w >> 1) || (w >> 2)) && triadBits | w <- r0 ]
+    m1 = [ (w || (w >> 1) || (w >> 2)) && triadBits | w <- r1 ]
+    m2 = [ (w || (w >> 1) || (w >> 2)) && triadBits | w <- r2 ]
+    pointR0 = expandTriads (otherTriads (m0 && (~(m1 || m2))))
+    pointR1 = expandTriads (otherTriads (m1 && (~(m0 || m2))))
+    pointR2 = expandTriads (otherTriads (m2 && (~(m0 || m1))))
+    c0 = keepSingleBit m0
+    c1 = keepSingleBit m1
+    c2 = keepSingleBit m2
+    claimR0 = expandTriads (c1 || c2)
+    claimR1 = expandTriads (c0 || c2)
+    claimR2 = expandTriads (c0 || c1)
+    rowClear =
+        (pointR0 || claimR0) ||
+        [ w << 9 | w <- (pointR1 || claimR1) ] ||
+        [ w << 18 | w <- (pointR2 || claimR2) ]
+    bandOne = r0 || r1 || r2
+    o0 = bandOne @ 0
+    o1 = bandOne @ 1
+    o2 = bandOne @ 2
+    boxColPoint =
+        keepSingleBit [ w && boxCol0Bits | w <- bandOne ] ||
+        keepSingleBit [ w && boxCol1Bits | w <- bandOne ] ||
+        keepSingleBit [ w && boxCol2Bits | w <- bandOne ]
+    bp0 = boxColPoint @ 0
+    bp1 = boxColPoint @ 1
+    bp2 = boxColPoint @ 2
+    cc0 = otherColsInBox (o0 && (~(o1 || o2)))
+    cc1 = otherColsInBox (o1 && (~(o0 || o2)))
+    cc2 = otherColsInBox (o2 && (~(o0 || o1)))
+    colRowClear = [bp1 || bp2 || cc0, bp0 || bp2 || cc1, bp0 || bp1 || cc2, 0]
+    colClear = [ w || (w << 9) || (w << 18) | w <- colRowClear ]
+
+applyBoxLineDigit : (Bit, State) -> [8] -> (Bit, State)
+applyBoxLineDigit (changed, (candidates, assigned)) digit =
+    if ~(isValidDigit digit) then (changed, (candidates, assigned))
+    else (changed || vecNonZero ((prev ^ next) && allCellsMask), (updatedCandidates, assigned))
+  where
+    digitIndex = digit - 1
+    prev = candidates @ digitIndex
+    next = reduceBoxLineForDigit prev
+    updatedCandidates =
+        [ if d == digitIndex then next else candidates @ d
+        | d <- [0..8]
+        ]
+
+stepBoxLine : State -> ([8], State)
+stepBoxLine state =
+    if hasContradiction state then (stepContradiction, state)
+    else if ~changed then (stepDone, nextState)
+    else if hasContradiction nextState then (stepContradiction, nextState)
+    else (stepProgress, nextState)
+  where
+    (changed, nextState) = foldl applyBoxLineDigit (False, state) [1..9]

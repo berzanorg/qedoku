@@ -22,6 +22,7 @@ pub const scanBivalue = kernels.scanBivalue;
 pub const findFirstCell = kernels.findFirstCell;
 pub const cellCandidates = kernels.cellCandidates;
 pub const scanHiddenSinglesForDigit = kernels.scanHiddenSinglesForDigit;
+pub const reduceBoxLineForDigit = kernels.reduceBoxLineForDigit;
 
 const cell_masks: [cell_count][4]u32 align(16) = blk: {
     var masks: [cell_count][4]u32 = undefined;
@@ -155,6 +156,32 @@ pub fn propagateHiddenSingles(state: *State) callconv(.c) bool {
     }
 }
 
+fn applyBoxLineDigit(changed: bool, state: *State, digit: u8) callconv(.c) bool {
+    if (digit < 1 or digit > side_length) return changed;
+
+    const digit_index: usize = digit - 1;
+    const prev: BandVec = state.candidates[digit_index];
+    const next = reduceBoxLineForDigit(prev);
+    state.candidates[digit_index] = next;
+
+    const diff = (prev ^ next) & all_cells_mask;
+    return changed or ((diff[0] | diff[1] | diff[2]) != 0);
+}
+
+/// Eliminates locked candidates across all digits, reporting progress, completion, or contradiction.
+pub fn stepBoxLine(state: *State) callconv(.c) StepStatus {
+    if (hasContradiction(state)) return .contradiction;
+
+    var changed = false;
+    for (0..side_length) |d| {
+        changed = applyBoxLineDigit(changed, state, @intCast(d + 1));
+    }
+
+    if (!changed) return .done;
+    if (hasContradiction(state)) return .contradiction;
+    return .progress;
+}
+
 /// Reports whether `solution` is a complete valid Sudoku grid matching every clue in `puzzle`.
 pub fn isValidSolution(puzzle: *const Grid, solution: *const Grid) callconv(.c) bool {
     for (0..side_length) |unit| {
@@ -176,6 +203,7 @@ comptime {
     @export(&propagateNakedSingles, .{ .name = "qedoku_propagate_naked_singles" });
     @export(&stepHiddenSingle, .{ .name = "qedoku_step_hidden_single" });
     @export(&propagateHiddenSingles, .{ .name = "qedoku_propagate_hidden_singles" });
+    @export(&stepBoxLine, .{ .name = "qedoku_step_box_line" });
 }
 
 test "isValidSolution accepts valid solutions and rejects invalid ones" {
@@ -265,6 +293,26 @@ test "propagateHiddenSingles assigns hidden singles and detects contradictions" 
     state.candidates[0][0] &= ~@as(u32, 1);
     try std.testing.expectEqual(StepStatus.contradiction, stepHiddenSingle(&state));
     try std.testing.expect(!propagateHiddenSingles(&state));
+}
+
+test "stepBoxLine eliminates locked candidates and reports completion or contradiction" {
+    var state: State = .{
+        .candidates = @splat(@as([4]u32, all_cells_mask)),
+        .assigned = @splat(0),
+    };
+    try std.testing.expectEqual(StepStatus.done, stepBoxLine(&state));
+
+    // Confine digit 1 in box 0 to row 0 (cells 0 and 1); locked candidates clear cells 3..8 of row 0.
+    state.candidates[0][0] &= ~@as(u32, (1 << 2) | (7 << 9) | (7 << 18));
+    try std.testing.expectEqual(StepStatus.progress, stepBoxLine(&state));
+    try std.testing.expectEqual(@as(u32, 0), state.candidates[0][0] & 0x1F8);
+    try std.testing.expectEqual(StepStatus.done, stepBoxLine(&state));
+
+    // Clear all candidates of cell 0 to trigger a contradiction.
+    for (0..side_length) |d| {
+        state.candidates[d][0] &= ~@as(u32, 1);
+    }
+    try std.testing.expectEqual(StepStatus.contradiction, stepBoxLine(&state));
 }
 
 test {

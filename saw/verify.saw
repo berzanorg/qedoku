@@ -238,3 +238,51 @@ step_hidden_single_ov <- llvm_verify bitcode "root.stepHiddenSingle"
     [has_contradiction_ov, try_hidden_single_digit_ov]
     false step_hidden_single_spec
     (w4_unint_z3 ["hasContradiction", "tryHiddenSingleDigit"]);
+
+let reduce_box_line_for_digit_spec = do {
+    candidates <- llvm_fresh_var "candidates" band_vec_t;
+    llvm_execute_func [llvm_term candidates];
+    llvm_return (llvm_term {{ reduceBoxLineForDigit candidates }});
+};
+
+reduce_box_line_for_digit_ov <- llvm_verify bitcode "kernels.reduceBoxLineForDigit" [] false
+    reduce_box_line_for_digit_spec (w4_unint_z3 []);
+
+let apply_box_line_digit_spec = do {
+    changed <- llvm_fresh_var "changed" (llvm_int 1);
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    digit <- llvm_fresh_var "digit" (llvm_int 8);
+
+    llvm_execute_func [llvm_term changed, state_ptr, llvm_term digit];
+
+    let result = {{ applyBoxLineDigit (changed @ 0, (candidates, assigned)) digit }};
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term {{ result.1.0 }}, llvm_term {{ result.1.1 }}]);
+    llvm_return (llvm_term {{ [result.0] }});
+};
+
+apply_box_line_digit_ov <- llvm_verify bitcode "root.applyBoxLineDigit"
+    [reduce_box_line_for_digit_ov]
+    false apply_box_line_digit_spec
+    (w4_unint_z3 ["reduceBoxLineForDigit"]);
+
+let step_box_line_spec = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    llvm_execute_func [state_ptr];
+
+    let result = {{ stepBoxLine (candidates, assigned) }};
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term {{ result.1.0 }}, llvm_term {{ result.1.1 }}]);
+    llvm_return (llvm_term {{ result.0 }});
+};
+
+step_box_line_ov <- llvm_verify bitcode "root.stepBoxLine"
+    [has_contradiction_ov, apply_box_line_digit_ov]
+    false step_box_line_spec
+    (w4_unint_z3 ["hasContradiction", "applyBoxLineDigit"]);

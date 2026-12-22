@@ -27,6 +27,10 @@ pub const StepStatus = enum(u8) {
 const full_digit_mask: u16 = 0x3FE;
 
 const row_bits: u32 = 0x0000_01FF;
+const triad_bits: u32 = 0x0000_0049;
+const box_col_0_bits: u32 = 0x0000_0007;
+const box_col_1_bits: u32 = 0x0000_0038;
+const box_col_2_bits: u32 = 0x0000_01C0;
 const box_0_bits: u32 = 0x001C_0E07;
 const box_1_bits: u32 = box_0_bits << 3;
 const box_2_bits: u32 = box_0_bits << 6;
@@ -250,6 +254,79 @@ pub fn scanHiddenSinglesForDigit(candidates: BandVec, assigned: BandVec) callcon
     return (row_singles | box_singles | col_singles) & unassigned;
 }
 
+inline fn expandTriads(t: BandVec) BandVec {
+    return t | (t << @splat(1)) | (t << @splat(2));
+}
+
+inline fn otherTriads(t: BandVec) BandVec {
+    return ((t << @splat(3)) | (t << @splat(6)) | (t >> @splat(3)) | (t >> @splat(6))) &
+        @as(BandVec, @splat(triad_bits));
+}
+
+inline fn otherColsInBox(cols: BandVec) BandVec {
+    const left = cols & @as(BandVec, @splat(0x049));
+    const mid = cols & @as(BandVec, @splat(0x092));
+    const right = cols & @as(BandVec, @splat(0x124));
+    return (left << @splat(1)) | (left << @splat(2)) |
+        (mid >> @splat(1)) | (mid << @splat(1)) |
+        (right >> @splat(2)) | (right >> @splat(1));
+}
+
+/// Eliminates locked candidates (pointing and claiming) for one digit across all bands.
+pub fn reduceBoxLineForDigit(candidates: BandVec) callconv(.c) BandVec {
+    const row_mask: BandVec = @splat(row_bits);
+    const r0 = candidates & row_mask;
+    const r1 = (candidates >> @splat(9)) & row_mask;
+    const r2 = (candidates >> @splat(18)) & row_mask;
+
+    const triad_mask: BandVec = @splat(triad_bits);
+    const m0 = (r0 | (r0 >> @splat(1)) | (r0 >> @splat(2))) & triad_mask;
+    const m1 = (r1 | (r1 >> @splat(1)) | (r1 >> @splat(2))) & triad_mask;
+    const m2 = (r2 | (r2 >> @splat(1)) | (r2 >> @splat(2))) & triad_mask;
+
+    const point_r0 = expandTriads(otherTriads(m0 & ~(m1 | m2)));
+    const point_r1 = expandTriads(otherTriads(m1 & ~(m0 | m2)));
+    const point_r2 = expandTriads(otherTriads(m2 & ~(m0 | m1)));
+
+    const c0 = keepSingleBit(m0);
+    const c1 = keepSingleBit(m1);
+    const c2 = keepSingleBit(m2);
+    const claim_r0 = expandTriads(c1 | c2);
+    const claim_r1 = expandTriads(c0 | c2);
+    const claim_r2 = expandTriads(c0 | c1);
+
+    const row_clear = (point_r0 | claim_r0) |
+        ((point_r1 | claim_r1) << @splat(9)) |
+        ((point_r2 | claim_r2) << @splat(18));
+
+    const band_one = r0 | r1 | r2;
+    const o0 = band_one[0];
+    const o1 = band_one[1];
+    const o2 = band_one[2];
+
+    const box_col_point = keepSingleBit(band_one & @as(BandVec, @splat(box_col_0_bits))) |
+        keepSingleBit(band_one & @as(BandVec, @splat(box_col_1_bits))) |
+        keepSingleBit(band_one & @as(BandVec, @splat(box_col_2_bits)));
+    const bp0 = box_col_point[0];
+    const bp1 = box_col_point[1];
+    const bp2 = box_col_point[2];
+
+    var bp_other: BandVec = @splat(0);
+    bp_other[0] = bp1 | bp2;
+    bp_other[1] = bp0 | bp2;
+    bp_other[2] = bp0 | bp1;
+
+    var col_only: BandVec = @splat(0);
+    col_only[0] = o0 & ~(o1 | o2);
+    col_only[1] = o1 & ~(o0 | o2);
+    col_only[2] = o2 & ~(o0 | o1);
+
+    const col_row_clear = bp_other | otherColsInBox(col_only);
+    const col_clear = col_row_clear | (col_row_clear << @splat(9)) | (col_row_clear << @splat(18));
+
+    return candidates & ~(row_clear | col_clear);
+}
+
 comptime {
     @export(&isValidRow, .{ .name = "qedoku_is_valid_row" });
     @export(&isValidColumn, .{ .name = "qedoku_is_valid_column" });
@@ -262,6 +339,7 @@ comptime {
     @export(&findFirstCell, .{ .name = "qedoku_find_first_cell" });
     @export(&cellCandidates, .{ .name = "qedoku_cell_candidates" });
     @export(&scanHiddenSinglesForDigit, .{ .name = "qedoku_scan_hidden_singles_for_digit" });
+    @export(&reduceBoxLineForDigit, .{ .name = "qedoku_reduce_box_line_for_digit" });
 }
 
 pub const test_valid_solution: Grid = .{
@@ -412,4 +490,34 @@ test "scanHiddenSinglesForDigit finds row, box, and column hidden singles" {
     try std.testing.expectEqual(@as(BandVec, .{ 0, 0, (1 << 0) | (1 << 1) | (1 << 2), 0 }), scanHiddenSinglesForDigit(col_only, empty));
 
     try std.testing.expectEqual(empty, scanHiddenSinglesForDigit(row_only, .{ 1 << 0, 0, 0, 0 }));
+}
+
+test "reduceBoxLineForDigit applies pointing and claiming eliminations" {
+    try std.testing.expectEqual(all_cells_mask, reduceBoxLineForDigit(all_cells_mask));
+
+    // Box 0 confined to row 0 (cells 0, 1) eliminates cells 3..8 in row 0.
+    const box_to_row: BandVec = .{ (1 << 0) | (1 << 1) | (1 << 3) | (1 << 12) | (1 << 21), all_band_cells, all_band_cells, 0 };
+    const after_b2r = reduceBoxLineForDigit(box_to_row);
+    try std.testing.expectEqual(@as(u32, 0), after_b2r[0] & (1 << 3));
+    try std.testing.expectEqual(@as(u32, (1 << 0) | (1 << 1)), after_b2r[0] & 0x1FF);
+
+    // Row 0 confined to box 0 (cells 0, 1) eliminates cells 9, 10, 18, 19 in box 0.
+    const row_to_box: BandVec = .{ (1 << 0) | (1 << 1) | (1 << 9) | (1 << 12) | (1 << 21), all_band_cells, all_band_cells, 0 };
+    const after_r2b = reduceBoxLineForDigit(row_to_box);
+    try std.testing.expectEqual(@as(u32, 0), after_r2b[0] & (1 << 9));
+    try std.testing.expectEqual(@as(u32, (1 << 0) | (1 << 1)), after_r2b[0] & 0x1FF);
+
+    // Box 0 confined to column 0 (cells 0, 9) eliminates column 0 in bands 1 and 2.
+    const box_to_col: BandVec = .{ (1 << 0) | (1 << 9) | (all_band_cells & ~box_0_bits), all_band_cells, all_band_cells, 0 };
+    const after_b2c = reduceBoxLineForDigit(box_to_col);
+    try std.testing.expectEqual(@as(u32, 0), after_b2c[1] & ((1 << 0) | (1 << 9) | (1 << 18)));
+    try std.testing.expectEqual(@as(u32, 0), after_b2c[2] & ((1 << 0) | (1 << 9) | (1 << 18)));
+    try std.testing.expectEqual(@as(u32, (1 << 0) | (1 << 9)), after_b2c[0] & box_0_bits);
+
+    // Column 0 confined to band 0 (cells 0, 9) eliminates columns 1 and 2 in box 0.
+    const col0_mask: u32 = (1 << 0) | (1 << 9) | (1 << 18);
+    const col_to_box: BandVec = .{ all_band_cells, all_band_cells & ~col0_mask, all_band_cells & ~col0_mask, 0 };
+    const after_c2b = reduceBoxLineForDigit(col_to_box);
+    try std.testing.expectEqual(@as(u32, 0), after_c2b[0] & (box_0_bits & ~col0_mask));
+    try std.testing.expectEqual(col0_mask, after_c2b[0] & col0_mask);
 }
