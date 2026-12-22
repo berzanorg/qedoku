@@ -26,7 +26,6 @@
             pkgs.abc-verifier
             pkgs.alive2
             pkgs.bitwuzla
-            pkgs.haskellPackages.cryptol
             pkgs.hyperfine
             pkgs.lean4
             pkgs.llvm
@@ -35,7 +34,7 @@
             pkgs.zig
             self.formatter.${pkgs.stdenv.hostPlatform.system}
           ]
-          # This skips saw-tools on platforms nixpkgs does not package.
+          # saw-tools also bundles cryptol; skip on platforms nixpkgs does not package.
           ++ lib.optionals (lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.saw-tools) [
             pkgs.saw-tools
           ];
