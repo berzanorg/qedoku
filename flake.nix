@@ -53,6 +53,7 @@
           settings = {
             on-unmatched = "fatal";
             excludes = [
+              ".gitignore"
               "flake.lock"
             ];
             formatter.alejandra = {
