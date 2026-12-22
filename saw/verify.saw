@@ -359,3 +359,61 @@ extract_solution_ov <- llvm_verify bitcode "root.extractSolution"
     [cell_digit_ov]
     false extract_solution_spec
     (w4_unint_z3 ["cellDigit"]);
+
+let frame_t = llvm_struct_type [state_t, llvm_int 16, llvm_int 8, llvm_array 13 (llvm_int 8)];
+
+let init_frame_spec = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    remaining <- llvm_fresh_var "remaining" (llvm_int 16);
+    cell <- llvm_fresh_var "cell" (llvm_int 8);
+    pad <- llvm_fresh_var "pad" (llvm_array 13 (llvm_int 8));
+    frame_ptr <- llvm_alloc_aligned 16 frame_t;
+    llvm_points_to frame_ptr (llvm_struct_value
+        [llvm_struct_value [llvm_term candidates, llvm_term assigned],
+         llvm_term remaining, llvm_term cell, llvm_term pad]);
+
+    llvm_execute_func [frame_ptr];
+
+    let result = {{ initFrame ((candidates, assigned), remaining, cell) }};
+    llvm_points_to frame_ptr (llvm_struct_value
+        [llvm_struct_value [llvm_term {{ result.1.0.0 }}, llvm_term {{ result.1.0.1 }}],
+         llvm_term {{ result.1.1 }}, llvm_term {{ result.1.2 }}, llvm_term pad]);
+    llvm_return (llvm_term {{ [result.0] }});
+};
+
+init_frame_ov <- llvm_verify bitcode "root.initFrame"
+    [select_branch_cell_ov, cell_candidates_ov]
+    false init_frame_spec
+    (w4_unint_z3 ["selectBranchCell", "cellCandidates"]);
+
+let next_branch_spec = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    remaining <- llvm_fresh_var "remaining" (llvm_int 16);
+    cell <- llvm_fresh_var "cell" (llvm_int 8);
+    pad <- llvm_fresh_var "pad" (llvm_array 13 (llvm_int 8));
+    frame_ptr <- llvm_alloc_aligned 16 frame_t;
+    llvm_points_to frame_ptr (llvm_struct_value
+        [llvm_struct_value [llvm_term candidates, llvm_term assigned],
+         llvm_term remaining, llvm_term cell, llvm_term pad]);
+
+    child_candidates <- llvm_fresh_var "child_candidates" (llvm_array 9 band_vec_t);
+    child_assigned <- llvm_fresh_var "child_assigned" band_vec_t;
+    child_ptr <- llvm_alloc_aligned 16 state_t;
+    llvm_points_to child_ptr (llvm_struct_value [llvm_term child_candidates, llvm_term child_assigned]);
+
+    llvm_execute_func [frame_ptr, child_ptr];
+
+    let result = {{ nextBranch ((candidates, assigned), remaining, cell) (child_candidates, child_assigned) }};
+    llvm_points_to frame_ptr (llvm_struct_value
+        [llvm_struct_value [llvm_term {{ result.1.0.0 }}, llvm_term {{ result.1.0.1 }}],
+         llvm_term {{ result.1.1 }}, llvm_term {{ result.1.2 }}, llvm_term pad]);
+    llvm_points_to child_ptr (llvm_struct_value [llvm_term {{ result.2.0 }}, llvm_term {{ result.2.1 }}]);
+    llvm_return (llvm_term {{ [result.0] }});
+};
+
+next_branch_ov <- llvm_verify bitcode "root.nextBranch"
+    [assign_cell_ov]
+    false next_branch_spec
+    (w4_unint_z3 ["assignCell"]);

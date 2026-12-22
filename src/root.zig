@@ -11,6 +11,12 @@ pub const all_cells_mask = kernels.all_cells_mask;
 pub const State = kernels.State;
 pub const StepStatus = kernels.StepStatus;
 
+pub const Frame = extern struct {
+    state: State,
+    remaining: u16,
+    cell: u8,
+};
+
 pub const isValidRow = kernels.isValidRow;
 pub const isValidColumn = kernels.isValidColumn;
 pub const isValidBox = kernels.isValidBox;
@@ -224,6 +230,58 @@ pub fn extractSolution(state: *const State, out: *Grid) callconv(.c) void {
     }
 }
 
+/// Initializes `frame.cell` and `frame.remaining` for `frame.state`, returning `false` if solved.
+pub fn initFrame(frame: *Frame) callconv(.c) bool {
+    const cell = selectBranchCell(&frame.state);
+    if (cell == cell_count) return false;
+    frame.cell = cell;
+    frame.remaining = cellCandidates(&frame.state, cell);
+    return true;
+}
+
+/// Pops the lowest untried candidate from `frame`, copies its state to `child`, and assigns it.
+pub fn nextBranch(frame: *Frame, child: *State) callconv(.c) bool {
+    if (frame.remaining == 0) return false;
+    const digit: u8 = @as(u8, @intCast(@ctz(frame.remaining))) + 1;
+    frame.remaining &= frame.remaining - 1;
+    child.* = frame.state;
+    return assignCell(child, frame.cell, digit);
+}
+
+/// Solves `puzzle`, storing the first solution in `out` and returning up to `limit` solutions found.
+pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
+    if (limit == 0) return 0;
+
+    var stack: [cell_count + 1]Frame = undefined;
+    if (!initState(puzzle, &stack[0].state)) return 0;
+    if (!propagate(&stack[0].state)) return 0;
+
+    if (!initFrame(&stack[0])) {
+        extractSolution(&stack[0].state, out);
+        return 1;
+    }
+
+    var depth: usize = 1;
+    var count: u8 = 0;
+
+    while (depth > 0) {
+        if (!nextBranch(&stack[depth - 1], &stack[depth].state)) {
+            depth -= 1;
+            continue;
+        }
+        if (!propagate(&stack[depth].state)) continue;
+        if (!initFrame(&stack[depth])) {
+            if (count == 0) extractSolution(&stack[depth].state, out);
+            count += 1;
+            if (count >= limit) return count;
+            continue;
+        }
+        depth += 1;
+    }
+
+    return count;
+}
+
 /// Reports whether `solution` is a complete valid Sudoku grid matching every clue in `puzzle`.
 pub fn isValidSolution(puzzle: *const Grid, solution: *const Grid) callconv(.c) bool {
     for (0..side_length) |unit| {
@@ -251,6 +309,9 @@ comptime {
     @export(&selectBranchCell, .{ .name = "qedoku_select_branch_cell" });
     @export(&cellDigit, .{ .name = "qedoku_cell_digit" });
     @export(&extractSolution, .{ .name = "qedoku_extract_solution" });
+    @export(&initFrame, .{ .name = "qedoku_init_frame" });
+    @export(&nextBranch, .{ .name = "qedoku_next_branch" });
+    @export(&solve, .{ .name = "qedoku_solve" });
 }
 
 test "isValidSolution accepts valid solutions and rejects invalid ones" {
@@ -415,6 +476,37 @@ test "cellDigit and extractSolution recover solved grids and report empty cells"
     try std.testing.expectEqual(@as(u8, 0), cellDigit(&state, 0));
     extractSolution(&state, &extracted);
     try std.testing.expectEqual(@as(u8, 0), extracted[0]);
+}
+
+test "solve handles unique, hard, multi-solution, empty, and unsolvable puzzles" {
+    // Arto Inkala's 2012 puzzle (requires deep search).
+    const hard_puzzle: Grid = .{
+        8, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 3, 6, 0, 0, 0, 0, 0,
+        0, 7, 0, 0, 9, 0, 2, 0, 0,
+        0, 5, 0, 0, 0, 7, 0, 0, 0,
+        0, 0, 0, 0, 4, 5, 7, 0, 0,
+        0, 0, 0, 1, 0, 0, 0, 3, 0,
+        0, 0, 1, 0, 0, 0, 0, 6, 8,
+        0, 0, 8, 5, 0, 0, 0, 1, 0,
+        0, 9, 0, 0, 0, 0, 4, 0, 0,
+    };
+
+    var solution: Grid = undefined;
+    try std.testing.expectEqual(@as(u8, 0), solve(&hard_puzzle, 0, &solution));
+    try std.testing.expectEqual(@as(u8, 1), solve(&hard_puzzle, 2, &solution));
+    try std.testing.expect(isValidSolution(&hard_puzzle, &solution));
+
+    // Empty puzzle has multiple solutions and exercises full stack depth.
+    const empty_puzzle: Grid = @splat(0);
+    try std.testing.expectEqual(@as(u8, 2), solve(&empty_puzzle, 2, &solution));
+    try std.testing.expect(isValidSolution(&empty_puzzle, &solution));
+
+    // Unsolvable puzzle with conflicting clues returns 0.
+    var unsolvable = empty_puzzle;
+    unsolvable[0] = 5;
+    unsolvable[1] = 5;
+    try std.testing.expectEqual(@as(u8, 0), solve(&unsolvable, 2, &solution));
 }
 
 test {

@@ -420,3 +420,24 @@ cellDigit state cell =
 extractSolution : State -> Grid
 extractSolution state =
     [ cellDigit state cell | cell <- [0..80] ]
+
+type Frame = (State, [16], [8])
+
+initFrame : Frame -> (Bit, Frame)
+initFrame (state, remaining, cell) =
+    if nextCell == 81 then
+        (False, (state, remaining, cell))
+    else
+        (True, (state, cellCandidates state nextCell, nextCell))
+  where
+    nextCell = selectBranchCell state
+
+nextBranch : Frame -> State -> (Bit, Frame, State)
+nextBranch (state, remaining, cell) child =
+    if remaining == 0 then
+        (False, (state, remaining, cell), child)
+    else
+        (ok, (state, remaining && (remaining - 1), cell), nextChild)
+  where
+    digit = ctz16 remaining + 1
+    (ok, nextChild) = assignCell state cell digit

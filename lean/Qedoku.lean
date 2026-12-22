@@ -4294,4 +4294,949 @@ theorem extractSolution_eq_of_fits (solution : Grid) (state : State)
   apply uint8_eq_of_toNat
   rw [UInt8.toNat_ofNat']; dsimp [d]; omega
 
+structure Frame where
+  state : State
+  remaining : UInt16
+  cell : UInt8
+
+def initFrame (frame : Frame) : Bool × Frame :=
+  let nextCell := selectBranchCell frame.state
+  if nextCell == 81 then
+    (false, frame)
+  else
+    (true, { state := frame.state, remaining := cellCandidates frame.state nextCell, cell := nextCell })
+
+def nextBranch (frame : Frame) (child : State) : Bool × Frame × State :=
+  if frame.remaining == 0 then
+    (false, frame, child)
+  else
+    let digit := ctz16 frame.remaining + 1
+    let (ok, nextChild) := assignCell frame.state frame.cell digit
+    (ok, { frame with remaining := frame.remaining &&& (frame.remaining - 1) }, nextChild)
+
+private theorem stepBoxLine_done_measure_le (state : State)
+    (hdone : (stepBoxLine state).1 = .done) :
+    progressMeasure (stepBoxLine state).2 ≤ progressMeasure state := by
+  unfold stepBoxLine at hdone ⊢
+  by_cases hnc : hasContradiction state = true
+  · simp [hnc] at hdone
+  · simp only [hnc, Bool.false_eq_true, ↓reduceIte] at hdone ⊢
+    rcases hfold : (List.finRange 9).foldl
+        (fun acc d => applyBoxLineDigit acc (UInt8.ofNat (d.val + 1))) (false, state) with ⟨chg, nst⟩
+    rw [hfold] at hdone ⊢
+    dsimp only at hdone ⊢
+    cases chg with
+    | false =>
+      simp only [Bool.not_false, ↓reduceIte]
+      have hle := (foldl_applyBoxLineDigit_measure (List.finRange 9) (false, state)).1
+      rw [hfold] at hle
+      exact hle
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hdone
+      by_cases hnc2 : hasContradiction nst = true <;> simp [hnc2] at hdone
+
+private theorem stepPropagate_done_measure_le (state : State)
+    (hdone : (stepPropagate state).1 = .done) :
+    progressMeasure (stepPropagate state).2 ≤ progressMeasure state := by
+  unfold stepPropagate at hdone ⊢
+  rcases hn : stepNakedSingle state with ⟨ns, nst⟩
+  rw [hn] at hdone
+  dsimp only at hdone ⊢
+  cases ns with
+  | progress => simp at hdone
+  | contradiction => simp at hdone
+  | done =>
+    have hnsEq : nst = state := by
+      have := stepNakedSingle_done_eq state (by rw [hn])
+      rw [hn] at this; exact this
+    simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hdone ⊢
+    rw [hnsEq] at hdone ⊢
+    rcases hh : stepHiddenSingle state with ⟨hs, hst⟩
+    rw [hh] at hdone
+    dsimp only at hdone ⊢
+    cases hs with
+    | progress => simp at hdone
+    | contradiction => simp at hdone
+    | done =>
+      have hhsEq : hst = state := by
+        have := stepHiddenSingle_done_eq state (by rw [hh])
+        rw [hh] at this; exact this
+      simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hdone ⊢
+      rw [hhsEq] at hdone ⊢
+      exact stepBoxLine_done_measure_le state hdone
+
+private theorem propagateFuel_measure_le :
+    ∀ (fuel : Nat) (state : State),
+      (propagateFuel fuel state).1 = true →
+      progressMeasure (propagateFuel fuel state).2 ≤ progressMeasure state
+  | 0, _, hok => by simp [propagateFuel] at hok
+  | fuel + 1, state, hok => by
+    unfold propagateFuel at hok ⊢
+    rcases h : stepPropagate state with ⟨st, nextState⟩
+    rw [h] at hok
+    cases st with
+    | progress =>
+      have hlt := stepPropagate_measure_lt state (by rw [h])
+      rw [h] at hlt; dsimp only at hlt
+      exact Nat.le_trans (propagateFuel_measure_le fuel nextState hok) (Nat.le_of_lt hlt)
+    | done =>
+      have hle := stepPropagate_done_measure_le state (by rw [h])
+      rw [h] at hle; exact hle
+    | contradiction => simp at hok
+
+private theorem propagate_measure_le (state : State) (hok : (propagate state).1 = true) :
+    progressMeasure (propagate state).2 ≤ progressMeasure state :=
+  propagateFuel_measure_le (progressMeasure state + 1) state hok
+
+private theorem stepBoxLine_done_no_contradiction (state : State)
+    (hdone : (stepBoxLine state).1 = .done) :
+    hasContradiction (stepBoxLine state).2 = false := by
+  unfold stepBoxLine at hdone ⊢
+  by_cases hnc : hasContradiction state = true
+  · simp [hnc] at hdone
+  · simp only [hnc, Bool.false_eq_true, ↓reduceIte] at hdone ⊢
+    rcases hfold : (List.finRange 9).foldl
+        (fun acc d => applyBoxLineDigit acc (UInt8.ofNat (d.val + 1))) (false, state) with ⟨chg, nst⟩
+    rw [hfold] at hdone ⊢
+    dsimp only at hdone ⊢
+    cases chg with
+    | false =>
+      simp only [Bool.not_false, ↓reduceIte]
+      have hsame : ∀ (ds : List (Fin 9)) (acc : Bool × State),
+          acc.1 = false →
+          (ds.foldl (fun a d => applyBoxLineDigit a (UInt8.ofNat (d.val + 1))) acc).1 = false →
+          ∀ (d : Fin 9) (c : Fin 81),
+            hasCellBit ((ds.foldl (fun a d => applyBoxLineDigit a (UInt8.ofNat (d.val + 1))) acc).2.candidates d) c =
+            hasCellBit (acc.2.candidates d) c := by
+        intro ds
+        induction ds with
+        | nil => intro acc _ _ d c; rfl
+        | cons x rest ih =>
+          intro acc haccF hresF d c
+          rw [List.foldl_cons] at hresF ⊢
+          have hmidF : (applyBoxLineDigit acc (UInt8.ofNat (x.val + 1))).1 = false := by
+            cases hm : (applyBoxLineDigit acc (UInt8.ofNat (x.val + 1))).1 with
+            | false => rfl
+            | true =>
+              exfalso
+              have htrue : ∀ (xs : List (Fin 9)) (a : Bool × State), a.1 = true →
+                  (xs.foldl (fun b y => applyBoxLineDigit b (UInt8.ofNat (y.val + 1))) a).1 = true := by
+                intro xs
+                induction xs with
+                | nil => intro a ha; exact ha
+                | cons y ys ihy =>
+                  intro a ha; rw [List.foldl_cons]; apply ihy
+                  unfold applyBoxLineDigit
+                  split
+                  · dsimp only; simp [ha]
+                  · exact ha
+              rw [htrue rest _ hm] at hresF; cases hresF
+          rw [ih _ hmidF hresF d c]
+          unfold applyBoxLineDigit at hmidF ⊢
+          have hxDig : 1 ≤ (UInt8.ofNat (x.val + 1)).toNat ∧ (UInt8.ofNat (x.val + 1)).toNat ≤ 9 := by
+            rw [UInt8.toNat_ofNat']; omega
+          simp only [dite_eq_left hxDig, haccF, Bool.false_or] at hmidF ⊢
+          by_cases hdeq : d = ⟨(UInt8.ofNat (x.val + 1)).toNat - 1, by omega⟩
+          · simp only [hdeq, ↓reduceIte]
+            cases hprev : hasCellBit (acc.2.candidates ⟨(UInt8.ofNat (x.val + 1)).toNat - 1, by omega⟩) c with
+            | false =>
+              cases hn : hasCellBit (reduceBoxLineForDigit (acc.2.candidates ⟨(UInt8.ofNat (x.val + 1)).toNat - 1, by omega⟩)) c with
+              | false => rfl
+              | true =>
+                have := reduceBoxLineForDigit_subset _ c hn
+                rw [hprev] at this; cases this
+            | true =>
+              cases hn : hasCellBit (reduceBoxLineForDigit (acc.2.candidates ⟨(UInt8.ofNat (x.val + 1)).toNat - 1, by omega⟩)) c with
+              | true => rfl
+              | false =>
+                exfalso
+                have hnz : vecNonZero (bandVecAnd (bandVecXor
+                    (acc.2.candidates ⟨(UInt8.ofNat (x.val + 1)).toNat - 1, by omega⟩)
+                    (reduceBoxLineForDigit (acc.2.candidates ⟨(UInt8.ofNat (x.val + 1)).toNat - 1, by omega⟩)))
+                    allCellsMask) = true := by
+                  apply vecNonZero_of_hasCellBit _ c
+                  unfold hasCellBit bandVecAnd bandVecXor allCellsMask
+                  have hlt3 : (cellBand c).val < 3 := by dsimp [cellBand]; omega
+                  have hlt27 : cellBitPos c < 27 := by unfold cellBitPos; omega
+                  simp only [UInt32.toBitVec_and, BitVec.getLsbD_and, UInt32.toBitVec_xor,
+                    BitVec.getLsbD_xor, hlt3, ↓reduceIte, allBandCells_getLsbD ⟨cellBitPos c, hlt27⟩,
+                    Bool.and_true]
+                  unfold hasCellBit at hprev hn
+                  rw [hprev, hn]; rfl
+                unfold bandVecXor at hnz
+                rw [hnz] at hmidF; cases hmidF
+          · simp only [hdeq, ↓reduceIte]
+      have hbitEq : ∀ (d : Fin 9) (c : Fin 81),
+          hasCellBit (nst.candidates d) c = hasCellBit (state.candidates d) c := by
+        intro d c
+        have h := hsame (List.finRange 9) (false, state) rfl (by rw [hfold]) d c
+        rw [hfold] at h; exact h
+      have hstateF : hasContradiction state = false := by
+        cases hc : hasContradiction state with
+        | false => rfl
+        | true => exact absurd hc hnc
+      cases hcontra : hasContradiction nst with
+      | false => rfl
+      | true =>
+        exfalso
+        unfold hasContradiction candidateCounts at hcontra
+        obtain ⟨cell, hcell⟩ := exists_cell_of_vecNonZero_and_allCellsMask _ (by
+          rw [show bandVecAnd (bandVecNot ((List.finRange 9).foldl
+            (fun acc d => scanStep acc (nst.candidates d)) (zeroBandVec, zeroBandVec, zeroBandVec)).1) allCellsMask =
+            bandVecAnd allCellsMask (bandVecNot ((List.finRange 9).foldl
+            (fun acc d => scanStep acc (nst.candidates d)) (zeroBandVec, zeroBandVec, zeroBandVec)).1) by
+            funext b; apply UInt32.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq
+            intro k _; simp [bandVecAnd, UInt32.toBitVec_and, BitVec.getLsbD_and, Bool.and_comm]]
+          exact hcontra)
+        obtain ⟨d, hd⟩ := exists_cand_of_no_contradiction state hstateF cell
+        have hnd : hasCellBit (nst.candidates d) cell = true := by rw [hbitEq d cell]; exact hd
+        have hone : hasCellBit ((List.finRange 9).foldl
+            (fun acc d => scanStep acc (nst.candidates d)) (zeroBandVec, zeroBandVec, zeroBandVec)).1 cell = true := by
+          rw [foldl_scanStep_one]
+          apply Bool.or_eq_true_iff.mpr; right
+          exact List.any_eq_true.mpr ⟨d, List.mem_finRange d, hnd⟩
+        unfold hasCellBit bandVecNot at hcell
+        have hlt32 : cellBitPos cell < 32 := by unfold cellBitPos; omega
+        rw [UInt32.toBitVec_not, BitVec.getLsbD_not, decide_eq_true hlt32, Bool.true_and] at hcell
+        unfold hasCellBit at hone; rw [hone] at hcell; cases hcell
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hdone
+      by_cases hnc2 : hasContradiction nst = true <;> simp [hnc2] at hdone
+
+private theorem stepPropagate_done_no_contradiction (state : State)
+    (hdone : (stepPropagate state).1 = .done) :
+    hasContradiction (stepPropagate state).2 = false := by
+  unfold stepPropagate at hdone ⊢
+  rcases hn : stepNakedSingle state with ⟨ns, nst⟩
+  rw [hn] at hdone
+  dsimp only at hdone ⊢
+  cases ns with
+  | progress => simp at hdone
+  | contradiction => simp at hdone
+  | done =>
+    simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hdone ⊢
+    rcases hh : stepHiddenSingle nst with ⟨hs, hst⟩
+    rw [hh] at hdone
+    dsimp only at hdone ⊢
+    cases hs with
+    | progress => simp at hdone
+    | contradiction => simp at hdone
+    | done =>
+      simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hdone ⊢
+      exact stepBoxLine_done_no_contradiction hst hdone
+
+private theorem propagateFuel_no_contradiction :
+    ∀ (fuel : Nat) (state : State),
+      (propagateFuel fuel state).1 = true →
+      hasContradiction (propagateFuel fuel state).2 = false
+  | 0, _, hok => by simp [propagateFuel] at hok
+  | fuel + 1, state, hok => by
+    unfold propagateFuel at hok ⊢
+    rcases h : stepPropagate state with ⟨st, nextState⟩
+    rw [h] at hok
+    cases st with
+    | progress => exact propagateFuel_no_contradiction fuel nextState hok
+    | done =>
+      have hnc := stepPropagate_done_no_contradiction state (by rw [h])
+      rw [h] at hnc; exact hnc
+    | contradiction => simp at hok
+
+theorem propagate_no_contradiction (state : State) (hok : (propagate state).1 = true) :
+    hasContradiction (propagate state).2 = false :=
+  propagateFuel_no_contradiction (progressMeasure state + 1) state hok
+
+private theorem stepNakedSingle_cand_subset (state : State) (d : Fin 9) (c : Fin 81)
+    (h : hasCellBit ((stepNakedSingle state).2.candidates d) c = true) :
+    hasCellBit (state.candidates d) c = true := by
+  unfold stepNakedSingle at h
+  split at h
+  · exact h
+  · dsimp only at h
+    split at h
+    · exact h
+    · split at h
+      · exact h
+      · rcases ha : assignCell state _ _ with ⟨ok, nextState⟩
+        rw [ha] at h
+        have hsub := assignCell_cand_subset state (findFirstCell (scanNakedSingles state))
+          (ctz16 (cellCandidates state (findFirstCell (scanNakedSingles state))) + 1) d c
+        rw [ha] at hsub
+        cases ok <;> exact hsub h
+
+private theorem tryHiddenSingleDigit_cand_subset (acc : StepStatus × State) (digit : UInt8)
+    (d : Fin 9) (c : Fin 81)
+    (h : hasCellBit ((tryHiddenSingleDigit acc digit).2.candidates d) c = true) :
+    hasCellBit (acc.2.candidates d) c = true := by
+  unfold tryHiddenSingleDigit at h
+  split at h
+  · exact h
+  · split at h
+    · rename_i hdigit
+      dsimp only at h
+      split at h
+      · exact h
+      · rcases ha : assignCell acc.2 _ digit with ⟨ok, nextState⟩
+        rw [ha] at h
+        have hsub := assignCell_cand_subset acc.2
+          (findFirstCell (scanHiddenSinglesForDigit (acc.2.candidates ⟨digit.toNat - 1, by omega⟩) acc.2.assigned))
+          digit d c
+        rw [ha] at hsub
+        cases ok <;> exact hsub h
+    · exact h
+
+private theorem stepHiddenSingle_cand_subset (state : State) (d : Fin 9) (c : Fin 81)
+    (h : hasCellBit ((stepHiddenSingle state).2.candidates d) c = true) :
+    hasCellBit (state.candidates d) c = true := by
+  unfold stepHiddenSingle at h
+  split at h
+  · exact h
+  · suffices hs : ∀ (ds : List (Fin 9)) (acc : StepStatus × State),
+        hasCellBit ((ds.foldl (fun a x => tryHiddenSingleDigit a (UInt8.ofNat (x.val + 1))) acc).2.candidates d) c = true →
+        hasCellBit (acc.2.candidates d) c = true by
+      exact hs (List.finRange 9) (.done, state) h
+    intro ds
+    induction ds with
+    | nil => intro acc hc; exact hc
+    | cons x rest ih =>
+      intro acc hc
+      rw [List.foldl_cons] at hc
+      exact tryHiddenSingleDigit_cand_subset acc (UInt8.ofNat (x.val + 1)) d c (ih _ hc)
+
+private theorem applyBoxLineDigit_cand_subset (acc : Bool × State) (digit : UInt8)
+    (d : Fin 9) (c : Fin 81)
+    (h : hasCellBit ((applyBoxLineDigit acc digit).2.candidates d) c = true) :
+    hasCellBit (acc.2.candidates d) c = true := by
+  unfold applyBoxLineDigit at h
+  split at h
+  · rename_i hdigit
+    dsimp only at h
+    by_cases hdeq : d = ⟨digit.toNat - 1, by omega⟩
+    · simp only [hdeq, ↓reduceIte] at h
+      rw [hdeq]
+      exact reduceBoxLineForDigit_subset _ c h
+    · simp only [hdeq, ↓reduceIte] at h
+      exact h
+  · exact h
+
+private theorem stepBoxLine_cand_subset (state : State) (d : Fin 9) (c : Fin 81)
+    (h : hasCellBit ((stepBoxLine state).2.candidates d) c = true) :
+    hasCellBit (state.candidates d) c = true := by
+  unfold stepBoxLine at h
+  split at h
+  · exact h
+  · suffices hs : ∀ (ds : List (Fin 9)) (acc : Bool × State),
+        hasCellBit ((ds.foldl (fun a x => applyBoxLineDigit a (UInt8.ofNat (x.val + 1))) acc).2.candidates d) c = true →
+        hasCellBit (acc.2.candidates d) c = true by
+      rcases hfold : (List.finRange 9).foldl
+          (fun acc x => applyBoxLineDigit acc (UInt8.ofNat (x.val + 1))) (false, state) with ⟨chg, nst⟩
+      rw [hfold] at h
+      dsimp only at h
+      have hnst : hasCellBit (nst.candidates d) c = true := by
+        cases chg with
+        | false => simpa using h
+        | true =>
+          simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+          split at h <;> exact h
+      have hres := hs (List.finRange 9) (false, state)
+      rw [hfold] at hres
+      exact hres hnst
+    intro ds
+    induction ds with
+    | nil => intro acc hc; exact hc
+    | cons x rest ih =>
+      intro acc hc
+      rw [List.foldl_cons] at hc
+      exact applyBoxLineDigit_cand_subset acc (UInt8.ofNat (x.val + 1)) d c (ih _ hc)
+
+private theorem stepPropagate_cand_subset (state : State) (d : Fin 9) (c : Fin 81)
+    (h : hasCellBit ((stepPropagate state).2.candidates d) c = true) :
+    hasCellBit (state.candidates d) c = true := by
+  unfold stepPropagate at h
+  rcases hn : stepNakedSingle state with ⟨ns, nst⟩
+  rw [hn] at h
+  dsimp only at h
+  have h1 : hasCellBit (nst.candidates d) c = true → hasCellBit (state.candidates d) c = true := by
+    intro hc
+    have := stepNakedSingle_cand_subset state d c
+    rw [hn] at this; exact this hc
+  cases ns with
+  | progress => exact h1 h
+  | contradiction => exact h1 h
+  | done =>
+    simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at h
+    rcases hh : stepHiddenSingle nst with ⟨hs, hst⟩
+    rw [hh] at h
+    dsimp only at h
+    have h2 : hasCellBit (hst.candidates d) c = true → hasCellBit (nst.candidates d) c = true := by
+      intro hc
+      have := stepHiddenSingle_cand_subset nst d c
+      rw [hh] at this; exact this hc
+    cases hs with
+    | progress => exact h1 (h2 h)
+    | contradiction => exact h1 (h2 h)
+    | done =>
+      simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at h
+      exact h1 (h2 (stepBoxLine_cand_subset hst d c h))
+
+private theorem propagateFuel_cand_subset (fuel : Nat) (state : State) (d : Fin 9) (c : Fin 81)
+    (h : hasCellBit ((propagateFuel fuel state).2.candidates d) c = true) :
+    hasCellBit (state.candidates d) c = true := by
+  induction fuel generalizing state with
+  | zero => exact h
+  | succ fuel ih =>
+    unfold propagateFuel at h
+    rcases hs : stepPropagate state with ⟨st, nextState⟩
+    rw [hs] at h
+    have hstep : hasCellBit (nextState.candidates d) c = true → hasCellBit (state.candidates d) c = true := by
+      intro hc; have := stepPropagate_cand_subset state d c; rw [hs] at this; exact this hc
+    cases st with
+    | progress => exact hstep (ih nextState h)
+    | done => exact hstep h
+    | contradiction => exact hstep h
+
+private theorem propagate_cand_subset (state : State) (d : Fin 9) (c : Fin 81)
+    (h : hasCellBit ((propagate state).2.candidates d) c = true) :
+    hasCellBit (state.candidates d) c = true :=
+  propagateFuel_cand_subset (progressMeasure state + 1) state d c h
+
+private theorem solutionFitsState_of_cand_subset (solution : Grid) (prev next : State)
+    (hsub : ∀ (d : Fin 9) (c : Fin 81),
+      hasCellBit (next.candidates d) c = true → hasCellBit (prev.candidates d) c = true)
+    (hfits : SolutionFitsState solution next) :
+    SolutionFitsState solution prev := by
+  intro cell
+  obtain ⟨hd, hc⟩ := hfits cell
+  exact ⟨hd, hsub _ cell hc⟩
+
+private theorem extractSolution_fits (state : State)
+    (hcons : StateConsistent state) (hall : AllAssigned state)
+    (hno : hasContradiction state = false) :
+    SolutionFitsState (extractSolution state) state := by
+  intro cell
+  obtain ⟨d, hd⟩ := exists_cand_of_no_contradiction state hno cell
+  have heq := cellDigit_of_unique_cand state cell d hd
+    (fun d' hd' => hcons.1 cell (hall cell) d' d hd' hd)
+  have hval : (extractSolution state cell).toNat = d.val + 1 := by
+    change (cellDigit state (UInt8.ofNat cell.val)).toNat = d.val + 1
+    rw [heq, UInt8.toNat_ofNat']; omega
+  refine ⟨by omega, ?_⟩
+  have hdEq : (⟨(extractSolution state cell).toNat - 1, by omega⟩ : Fin 9) = d := by
+    ext; dsimp only; omega
+  rw [hdEq]; exact hd
+
+def searchBranch (searchChild : State → List Grid) (state : State) (cell : UInt8) :
+    List (Fin 9) → List Grid
+  | [] => []
+  | d :: rest =>
+    let (ok, child) := assignCell state cell (UInt8.ofNat (d.val + 1))
+    (if ok then searchChild child else []) ++ searchBranch searchChild state cell rest
+
+def searchFuel : Nat → State → List Grid
+  | 0, _ => []
+  | fuel + 1, state =>
+    let (ok, pState) := propagate state
+    if !ok then
+      []
+    else
+      let cell := selectBranchCell pState
+      if cell == 81 then
+        [extractSolution pState]
+      else
+        searchBranch (searchFuel fuel) pState cell (List.finRange 9)
+
+def searchState (state : State) : List Grid :=
+  searchFuel (progressMeasure state + 1) state
+
+def solve (puzzle : Grid) (limit : Nat) : Nat × Option Grid :=
+  if limit == 0 then
+    (0, none)
+  else
+    let (ok, state) := initState puzzle
+    if !ok then
+      (0, none)
+    else
+      let sols := (searchState state).take limit
+      (sols.length, sols.head?)
+
+private theorem searchBranch_congr (f g : State → List Grid) (state : State) (cell : UInt8)
+    (ds : List (Fin 9))
+    (heq : ∀ d ∈ ds, (assignCell state cell (UInt8.ofNat (d.val + 1))).1 = true →
+      f (assignCell state cell (UInt8.ofNat (d.val + 1))).2 =
+      g (assignCell state cell (UInt8.ofNat (d.val + 1))).2) :
+    searchBranch f state cell ds = searchBranch g state cell ds := by
+  induction ds with
+  | nil => rfl
+  | cons d rest ih =>
+    unfold searchBranch
+    rcases ha : assignCell state cell (UInt8.ofNat (d.val + 1)) with ⟨ok, child⟩
+    have hrest := ih (fun d' hd' => heq d' (by simp [hd']))
+    cases ok with
+    | false => simp [hrest]
+    | true =>
+      have hhead := heq d (by simp) (by rw [ha])
+      rw [ha] at hhead
+      simp [hhead, hrest]
+
+private theorem searchFuel_eq_of_gt :
+    ∀ (fuel1 fuel2 : Nat) (state : State),
+      progressMeasure state < fuel1 → progressMeasure state < fuel2 →
+      searchFuel fuel1 state = searchFuel fuel2 state
+  | 0, _, _, h1, _ => by omega
+  | _, 0, _, _, h2 => by omega
+  | fuel1 + 1, fuel2 + 1, state, h1, h2 => by
+    unfold searchFuel
+    rcases hp : propagate state with ⟨ok, pState⟩
+    cases ok with
+    | false => rfl
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      by_cases h81 : (selectBranchCell pState == 81) = true
+      · simp [h81]
+      · simp only [h81, Bool.false_eq_true, ↓reduceIte]
+        have hpmLe : progressMeasure pState ≤ progressMeasure state := by
+          have := propagate_measure_le state (by rw [hp])
+          rw [hp] at this; exact this
+        have hlt81 : (selectBranchCell pState).toNat < 81 := by
+          have hle := findFirstCell_le (scanMinCandidates pState)
+          have hne : (selectBranchCell pState).toNat ≠ 81 := by
+            intro heq; apply h81; simp only [beq_iff_eq]; exact uint8_eq_of_toNat heq
+          change (selectBranchCell pState).toNat ≤ 81 at hle
+          omega
+        let cellFin : Fin 81 := ⟨(selectBranchCell pState).toNat, hlt81⟩
+        have hcellByte : UInt8.ofNat cellFin.val = selectBranchCell pState := by
+          apply uint8_eq_of_toNat; rw [UInt8.toNat_ofNat']; dsimp [cellFin]; omega
+        have hunass : hasCellBit pState.assigned cellFin = false :=
+          selectBranchCell_unassigned pState hlt81
+        apply searchBranch_congr
+        intro d _ hok
+        rw [← hcellByte] at hok ⊢
+        have hlt := assignCell_measure_lt pState cellFin (UInt8.ofNat (d.val + 1)) hunass hok
+        exact searchFuel_eq_of_gt fuel1 fuel2 _ (by omega) (by omega)
+
+theorem searchState_unfold (state : State) :
+    searchState state =
+      let (ok, pState) := propagate state
+      if !ok then
+        []
+      else
+        let cell := selectBranchCell pState
+        if cell == 81 then
+          [extractSolution pState]
+        else
+          searchBranch searchState pState cell (List.finRange 9) := by
+  unfold searchState
+  rw [searchFuel]
+  rcases hp : propagate state with ⟨ok, pState⟩
+  cases ok with
+  | false => rfl
+  | true =>
+    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    by_cases h81 : (selectBranchCell pState == 81) = true
+    · simp [h81]
+    · simp only [h81, Bool.false_eq_true, ↓reduceIte]
+      have hpmLe : progressMeasure pState ≤ progressMeasure state := by
+        have := propagate_measure_le state (by rw [hp])
+        rw [hp] at this; exact this
+      have hlt81 : (selectBranchCell pState).toNat < 81 := by
+        have hle := findFirstCell_le (scanMinCandidates pState)
+        have hne : (selectBranchCell pState).toNat ≠ 81 := by
+          intro heq; apply h81; simp only [beq_iff_eq]; exact uint8_eq_of_toNat heq
+        change (selectBranchCell pState).toNat ≤ 81 at hle
+        omega
+      let cellFin : Fin 81 := ⟨(selectBranchCell pState).toNat, hlt81⟩
+      have hcellByte : UInt8.ofNat cellFin.val = selectBranchCell pState := by
+        apply uint8_eq_of_toNat; rw [UInt8.toNat_ofNat']; dsimp [cellFin]; omega
+      have hunass : hasCellBit pState.assigned cellFin = false :=
+        selectBranchCell_unassigned pState hlt81
+      apply searchBranch_congr
+      intro d _ hok
+      rw [← hcellByte] at hok ⊢
+      have hlt := assignCell_measure_lt pState cellFin (UInt8.ofNat (d.val + 1)) hunass hok
+      exact searchFuel_eq_of_gt (progressMeasure state) _ _ (by omega) (by omega)
+
+private theorem searchBranch_mem_iff (f : State → List Grid) (state : State) (cell : UInt8)
+    (ds : List (Fin 9)) (sol : Grid) :
+    sol ∈ searchBranch f state cell ds ↔
+      ∃ d ∈ ds, (assignCell state cell (UInt8.ofNat (d.val + 1))).1 = true ∧
+        sol ∈ f (assignCell state cell (UInt8.ofNat (d.val + 1))).2 := by
+  induction ds with
+  | nil => simp [searchBranch]
+  | cons d rest ih =>
+    unfold searchBranch
+    rcases ha : assignCell state cell (UInt8.ofNat (d.val + 1)) with ⟨ok, child⟩
+    simp only [List.mem_append, ih, List.mem_cons]
+    cases ok with
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, List.not_mem_nil, false_or]
+      constructor
+      · rintro ⟨d', hd', hok, hmem⟩; exact ⟨d', Or.inr hd', hok, hmem⟩
+      · rintro ⟨d', rfl | hd', hok, hmem⟩
+        · rw [ha] at hok; cases hok
+        · exact ⟨d', hd', hok, hmem⟩
+    | true =>
+      simp only [↓reduceIte]
+      constructor
+      · rintro (hhead | ⟨d', hd', hok, hmem⟩)
+        · exact ⟨d, Or.inl rfl, by rw [ha], by rw [ha]; exact hhead⟩
+        · exact ⟨d', Or.inr hd', hok, hmem⟩
+      · rintro ⟨d', rfl | hd', hok, hmem⟩
+        · left; rw [ha] at hmem; exact hmem
+        · right; exact ⟨d', hd', hok, hmem⟩
+
+private theorem searchFuel_sound (puzzle : Grid) :
+    ∀ (fuel : Nat) (state : State),
+      StateConsistent state → StateMatchesPuzzle puzzle state →
+      ∀ sol ∈ searchFuel fuel state, ValidSolution puzzle sol ∧ SolutionFitsState sol state
+  | 0, _, _, _, _, hmem => by simp [searchFuel] at hmem
+  | fuel + 1, state, hcons, hmatch, sol, hmem => by
+    unfold searchFuel at hmem
+    rcases hp : propagate state with ⟨ok, pState⟩
+    rw [hp] at hmem
+    cases ok with
+    | false => simp at hmem
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hmem
+      have hpCons := propagate_consistent puzzle state hcons hmatch
+      rw [hp] at hpCons
+      have hpSub : ∀ (d : Fin 9) (c : Fin 81),
+          hasCellBit (pState.candidates d) c = true → hasCellBit (state.candidates d) c = true := by
+        intro d c hc; have := propagate_cand_subset state d c; rw [hp] at this; exact this hc
+      by_cases h81 : (selectBranchCell pState == 81) = true
+      · simp only [h81, ↓reduceIte, List.mem_singleton] at hmem
+        subst hmem
+        have hEq81 : selectBranchCell pState = 81 := by simpa using h81
+        have hall : AllAssigned pState := (selectBranchCell_eq_81_iff_allAssigned pState).mp hEq81
+        have hno : hasContradiction pState = false := by
+          have := propagate_no_contradiction state (by rw [hp]); rw [hp] at this; exact this
+        refine ⟨extractSolution_valid puzzle pState hpCons.1 hpCons.2 hall hno, ?_⟩
+        exact solutionFitsState_of_cand_subset _ state pState hpSub
+          (extractSolution_fits pState hpCons.1 hall hno)
+      · simp only [h81, Bool.false_eq_true, ↓reduceIte] at hmem
+        rw [searchBranch_mem_iff] at hmem
+        obtain ⟨d, _, _, hchildMem⟩ := hmem
+        have hcCons := assignCell_consistent pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1)) hpCons.1
+        have hcMatch := assignCell_matchesPuzzle puzzle pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1)) hpCons.2
+        have ⟨hvalid, hfitsChild⟩ := searchFuel_sound puzzle fuel _ hcCons hcMatch sol hchildMem
+        refine ⟨hvalid, ?_⟩
+        exact solutionFitsState_of_cand_subset sol state pState hpSub
+          (solutionFitsState_of_cand_subset sol pState _
+            (assignCell_cand_subset pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1))) hfitsChild)
+
+theorem searchState_sound (puzzle : Grid) (state : State)
+    (hcons : StateConsistent state) (hmatch : StateMatchesPuzzle puzzle state)
+    (sol : Grid) (hmem : sol ∈ searchState state) :
+    ValidSolution puzzle sol ∧ SolutionFitsState sol state :=
+  searchFuel_sound puzzle (progressMeasure state + 1) state hcons hmatch sol hmem
+
+private theorem searchFuel_complete (puzzle solution : Grid) (hsol : ValidSolution puzzle solution) :
+    ∀ (fuel : Nat) (state : State),
+      progressMeasure state < fuel →
+      StateConsistent state →
+      SolutionFitsState solution state →
+      solution ∈ searchFuel fuel state
+  | 0, _, hfuel, _, _ => by omega
+  | fuel + 1, state, hfuel, hcons, hfits => by
+    unfold searchFuel
+    have hp := propagate_preserves puzzle solution state hsol hfits
+    rcases hpeq : propagate state with ⟨ok, pState⟩
+    rw [hpeq] at hp
+    dsimp only at hp
+    have hok : ok = true := hp.1
+    subst hok
+    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    have hpCons : StateConsistent pState := by
+      have hc := (propagate_consistent (fun _ => 0) state hcons (fun _ h => absurd rfl h)).1
+      rw [hpeq] at hc; exact hc
+    by_cases h81 : (selectBranchCell pState == 81) = true
+    · simp only [h81, ↓reduceIte, List.mem_singleton]
+      have hEq81 : selectBranchCell pState = 81 := by simpa using h81
+      have hall : AllAssigned pState := (selectBranchCell_eq_81_iff_allAssigned pState).mp hEq81
+      exact (extractSolution_eq_of_fits solution pState hpCons hall hp.2).symm
+    · simp only [h81, Bool.false_eq_true, ↓reduceIte]
+      rw [searchBranch_mem_iff]
+      have hlt81 : (selectBranchCell pState).toNat < 81 := by
+        have hle := findFirstCell_le (scanMinCandidates pState)
+        have hne : (selectBranchCell pState).toNat ≠ 81 := by
+          intro heq; apply h81; simp only [beq_iff_eq]; exact uint8_eq_of_toNat heq
+        change (selectBranchCell pState).toNat ≤ 81 at hle
+        omega
+      let cellFin : Fin 81 := ⟨(selectBranchCell pState).toNat, hlt81⟩
+      have hcellByte : UInt8.ofNat cellFin.val = selectBranchCell pState := by
+        apply uint8_eq_of_toNat; rw [UInt8.toNat_ofNat']; dsimp [cellFin]; omega
+      have hunass : hasCellBit pState.assigned cellFin = false :=
+        selectBranchCell_unassigned pState hlt81
+      obtain ⟨hdig, _⟩ := hp.2 cellFin
+      let d : Fin 9 := ⟨(solution cellFin).toNat - 1, by omega⟩
+      have hdEq : UInt8.ofNat (d.val + 1) = solution cellFin := by
+        apply uint8_eq_of_toNat; rw [UInt8.toNat_ofNat']; dsimp [d]; omega
+      have ha := assignCell_preserves puzzle solution pState cellFin hsol hp.2
+      rw [hcellByte, ← hdEq] at ha
+      have hpmLe : progressMeasure pState ≤ progressMeasure state := by
+        have := propagate_measure_le state (by rw [hpeq]); rw [hpeq] at this; exact this
+      have hpmLt : progressMeasure (assignCell pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1))).2 <
+          progressMeasure pState := by
+        rw [← hcellByte]
+        exact assignCell_measure_lt pState cellFin (UInt8.ofNat (d.val + 1)) hunass (by rw [hcellByte]; exact ha.1)
+      refine ⟨d, List.mem_finRange d, ha.1, ?_⟩
+      exact searchFuel_complete puzzle solution hsol fuel _ (by omega)
+        (assignCell_consistent pState _ _ hpCons) ha.2
+
+theorem searchState_complete (puzzle solution : Grid) (state : State)
+    (hsol : ValidSolution puzzle solution) (hcons : StateConsistent state)
+    (hfits : SolutionFitsState solution state) :
+    solution ∈ searchState state :=
+  searchFuel_complete puzzle solution hsol (progressMeasure state + 1) state (by omega) hcons hfits
+
+private theorem assignCell_solution_eq (state : State) (cell : Fin 81) (d : Fin 9) (sol : Grid)
+    (hok : (assignCell state (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).1 = true)
+    (hfits : SolutionFitsState sol (assignCell state (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).2) :
+    sol cell = UInt8.ofNat (d.val + 1) := by
+  obtain ⟨hdig, hcand⟩ := hfits cell
+  have hcellNat : (UInt8.ofNat cell.val).toNat = cell.val := by rw [UInt8.toNat_ofNat']; omega
+  have hcellLt : (UInt8.ofNat cell.val).toNat < 81 := by omega
+  have hcellEq : (⟨(UInt8.ofNat cell.val).toNat, hcellLt⟩ : Fin 81) = cell := by ext; exact hcellNat
+  have hdNat : (UInt8.ofNat (d.val + 1)).toNat = d.val + 1 := by rw [UInt8.toNat_ofNat']; omega
+  have hdRange : 1 ≤ (UInt8.ofNat (d.val + 1)).toNat ∧ (UInt8.ofNat (d.val + 1)).toNat ≤ 9 := by omega
+  unfold assignCell at hok hcand
+  simp only [dite_eq_left hcellLt, dite_eq_left hdRange] at hok hcand
+  rw [hcellEq] at hok hcand
+  split at hok
+  · rename_i hnz
+    simp only [hnz, ↓reduceIte] at hcand
+    have hdFinEq : (⟨(sol cell).toNat - 1, by omega⟩ : Fin 9) =
+        ⟨(UInt8.ofNat (d.val + 1)).toNat - 1, by omega⟩ := by
+      by_cases h : (⟨(sol cell).toNat - 1, by omega⟩ : Fin 9) =
+          ⟨(UInt8.ofNat (d.val + 1)).toNat - 1, by omega⟩
+      · exact h
+      · simp only [h, ↓reduceIte] at hcand
+        unfold hasCellBit bandVecAnd bandVecNot at hcand
+        have hlt32 : cellBitPos cell < 32 := by unfold cellBitPos; omega
+        have hm : hasCellBit (cellMask cell) cell = true := by rw [cellMask_hasCellBit]; simp
+        unfold hasCellBit at hm
+        simp [UInt32.toBitVec_and, BitVec.getLsbD_and, UInt32.toBitVec_not,
+          BitVec.getLsbD_not, decide_eq_true hlt32, hm] at hcand
+    apply uint8_eq_of_toNat
+    have hv := congrArg Fin.val hdFinEq
+    dsimp only at hv
+    omega
+  · cases hok
+
+private theorem searchFuel_nodup (puzzle : Grid) :
+    ∀ (fuel : Nat) (state : State),
+      StateConsistent state → StateMatchesPuzzle puzzle state →
+      (searchFuel fuel state).Nodup
+  | 0, _, _, _ => by simp [searchFuel]
+  | fuel + 1, state, hcons, hmatch => by
+    unfold searchFuel
+    rcases hp : propagate state with ⟨ok, pState⟩
+    cases ok with
+    | false => simp
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      have hpCons := propagate_consistent puzzle state hcons hmatch
+      rw [hp] at hpCons
+      by_cases h81 : (selectBranchCell pState == 81) = true
+      · simp [h81]
+      · simp only [h81, Bool.false_eq_true, ↓reduceIte]
+        have hlt81 : (selectBranchCell pState).toNat < 81 := by
+          have hle := findFirstCell_le (scanMinCandidates pState)
+          have hne : (selectBranchCell pState).toNat ≠ 81 := by
+            intro heq; apply h81; simp only [beq_iff_eq]; exact uint8_eq_of_toNat heq
+          change (selectBranchCell pState).toNat ≤ 81 at hle
+          omega
+        let cellFin : Fin 81 := ⟨(selectBranchCell pState).toNat, hlt81⟩
+        have hcellByte : UInt8.ofNat cellFin.val = selectBranchCell pState := by
+          apply uint8_eq_of_toNat; rw [UInt8.toNat_ofNat']; dsimp [cellFin]; omega
+        suffices hbranch : ∀ (ds : List (Fin 9)), ds.Nodup →
+            (searchBranch (searchFuel fuel) pState (selectBranchCell pState) ds).Nodup by
+          exact hbranch (List.finRange 9) (List.nodup_finRange 9)
+        intro ds hnd
+        induction ds with
+        | nil => simp [searchBranch]
+        | cons d rest ih =>
+          have ⟨hdNotMem, hndRest⟩ := List.nodup_cons.mp hnd
+          unfold searchBranch
+          rcases ha : assignCell pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1)) with ⟨aok, child⟩
+          cases aok with
+          | false => simp [ih hndRest]
+          | true =>
+            simp only [↓reduceIte]
+            rw [List.nodup_append]
+            have hcCons : StateConsistent child := by
+              have h := assignCell_consistent pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1)) hpCons.1
+              rw [ha] at h; exact h
+            have hcMatch : StateMatchesPuzzle puzzle child := by
+              have h := assignCell_matchesPuzzle puzzle pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1)) hpCons.2
+              rw [ha] at h; exact h
+            refine ⟨searchFuel_nodup puzzle fuel child hcCons hcMatch, ih hndRest, ?_⟩
+            intro sol1 h1 sol2 h2 heq
+            subst heq
+            rw [searchBranch_mem_iff] at h2
+            obtain ⟨d2, hd2Mem, ha2Ok, h2Mem⟩ := h2
+            have hfits1 := (searchFuel_sound puzzle fuel child hcCons hcMatch sol1 h1).2
+            have hc2Cons := assignCell_consistent pState (selectBranchCell pState) (UInt8.ofNat (d2.val + 1)) hpCons.1
+            have hc2Match := assignCell_matchesPuzzle puzzle pState (selectBranchCell pState) (UInt8.ofNat (d2.val + 1)) hpCons.2
+            have hfits2 := (searchFuel_sound puzzle fuel _ hc2Cons hc2Match sol1 h2Mem).2
+            have hval1 : sol1 cellFin = UInt8.ofNat (d.val + 1) := by
+              apply assignCell_solution_eq pState cellFin d sol1
+              · rw [hcellByte, ha]
+              · rw [hcellByte, ha]; exact hfits1
+            have hval2 : sol1 cellFin = UInt8.ofNat (d2.val + 1) := by
+              apply assignCell_solution_eq pState cellFin d2 sol1
+              · rw [hcellByte]; exact ha2Ok
+              · rw [hcellByte]; exact hfits2
+            have hdEq : d = d2 := by
+              ext
+              have htoNat : (UInt8.ofNat (d.val + 1)).toNat = (UInt8.ofNat (d2.val + 1)).toNat := by
+                rw [← hval1, hval2]
+              rw [UInt8.toNat_ofNat', UInt8.toNat_ofNat'] at htoNat
+              omega
+            subst hdEq
+            exact hdNotMem hd2Mem
+
+theorem searchState_nodup (puzzle : Grid) (state : State)
+    (hcons : StateConsistent state) (hmatch : StateMatchesPuzzle puzzle state) :
+    (searchState state).Nodup :=
+  searchFuel_nodup puzzle (progressMeasure state + 1) state hcons hmatch
+
+theorem solve_sound (puzzle : Grid) (limit : Nat) (sol : Grid)
+    (h : (solve puzzle limit).2 = some sol) :
+    ValidSolution puzzle sol := by
+  unfold solve at h
+  by_cases hlim : (limit == 0) = true
+  · simp [hlim] at h
+  · simp only [hlim, Bool.false_eq_true, ↓reduceIte] at h
+    rcases hi : initState puzzle with ⟨ok, state⟩
+    rw [hi] at h
+    cases ok with
+    | false => simp at h
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+      have hcons := initState_consistent puzzle (by rw [hi])
+      rw [hi] at hcons
+      have hmemTake : sol ∈ (searchState state).take limit := List.mem_of_head? h
+      have hmem : sol ∈ searchState state := List.mem_of_mem_take hmemTake
+      exact (searchState_sound puzzle state hcons.1 hcons.2 sol hmem).1
+
+theorem solve_complete (puzzle solution : Grid) (limit : Nat) (hlim : 0 < limit)
+    (hsol : ValidSolution puzzle solution) :
+    1 ≤ (solve puzzle limit).1 ∧
+    ∃ out : Grid, (solve puzzle limit).2 = some out ∧ ValidSolution puzzle out := by
+  unfold solve
+  have hlimF : (limit == 0) = false := by simp; omega
+  simp only [hlimF, Bool.false_eq_true, ↓reduceIte]
+  have hi := initState_complete puzzle solution hsol
+  rcases hieq : initState puzzle with ⟨ok, state⟩
+  rw [hieq] at hi
+  dsimp only at hi
+  have hok : ok = true := hi.1
+  subst hok
+  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  have hcons := initState_consistent puzzle (by rw [hieq])
+  rw [hieq] at hcons
+  have hmem : solution ∈ searchState state := searchState_complete puzzle solution state hsol hcons.1 hi.2
+  have hne : searchState state ≠ [] := fun hemp => by rw [hemp] at hmem; cases hmem
+  cases hs : searchState state with
+  | nil => exact absurd hs hne
+  | cons first rest =>
+    cases limit with
+    | zero => omega
+    | succ n =>
+      simp only [List.take_succ_cons, List.length_cons, List.head?_cons]
+      refine ⟨by omega, first, rfl, ?_⟩
+      exact (searchState_sound puzzle state hcons.1 hcons.2 first (by rw [hs]; simp)).1
+
+theorem solve_zero_iff_unsolvable (puzzle : Grid) (limit : Nat) (hlim : 0 < limit) :
+    (solve puzzle limit).1 = 0 ↔ ¬∃ solution : Grid, ValidSolution puzzle solution := by
+  constructor
+  · intro h0 ⟨sol, hsol⟩
+    have hge := (solve_complete puzzle sol limit hlim hsol).1
+    omega
+  · intro hnone
+    unfold solve
+    have hlimF : (limit == 0) = false := by simp; omega
+    simp only [hlimF, Bool.false_eq_true, ↓reduceIte]
+    rcases hi : initState puzzle with ⟨ok, state⟩
+    cases ok with
+    | false => rfl
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      have hcons := initState_consistent puzzle (by rw [hi])
+      rw [hi] at hcons
+      cases hs : searchState state with
+      | nil => simp
+      | cons first rest =>
+        exfalso
+        apply hnone
+        exact ⟨first, (searchState_sound puzzle state hcons.1 hcons.2 first (by rw [hs]; simp)).1⟩
+
+theorem solve_unique_iff (puzzle : Grid) :
+    (solve puzzle 2).1 = 1 ↔
+      ∃ solution : Grid, ValidSolution puzzle solution ∧
+        ∀ other : Grid, ValidSolution puzzle other → other = solution := by
+  constructor
+  · intro h1
+    unfold solve at h1
+    have h2ne : ((2 : Nat) == 0) = false := rfl
+    simp only [h2ne, Bool.false_eq_true, ↓reduceIte] at h1
+    rcases hi : initState puzzle with ⟨ok, state⟩
+    rw [hi] at h1
+    cases ok with
+    | false => simp at h1
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h1
+      have hcons := initState_consistent puzzle (by rw [hi])
+      rw [hi] at hcons
+      cases hs : searchState state with
+      | nil => rw [hs] at h1; simp at h1
+      | cons first rest =>
+        cases rest with
+        | nil =>
+          refine ⟨first, (searchState_sound puzzle state hcons.1 hcons.2 first (by rw [hs]; simp)).1, ?_⟩
+          intro other hother
+          have hinit := initState_complete puzzle other hother
+          rw [hi] at hinit
+          have hmem := searchState_complete puzzle other state hother hcons.1 hinit.2
+          rw [hs, List.mem_singleton] at hmem
+          exact hmem
+        | cons second tail =>
+          rw [hs] at h1; simp at h1
+  · rintro ⟨sol, hsol, huniq⟩
+    unfold solve
+    have h2ne : ((2 : Nat) == 0) = false := rfl
+    simp only [h2ne, Bool.false_eq_true, ↓reduceIte]
+    have hinit := initState_complete puzzle sol hsol
+    rcases hi : initState puzzle with ⟨ok, state⟩
+    rw [hi] at hinit
+    dsimp only at hinit
+    have hok : ok = true := hinit.1
+    subst hok
+    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    have hcons := initState_consistent puzzle (by rw [hi])
+    rw [hi] at hcons
+    have hmem := searchState_complete puzzle sol state hsol hcons.1 hinit.2
+    have hnd := searchState_nodup puzzle state hcons.1 hcons.2
+    cases hs : searchState state with
+    | nil => rw [hs] at hmem; cases hmem
+    | cons first rest =>
+      cases rest with
+      | nil => simp
+      | cons second tail =>
+        exfalso
+        have h1valid := (searchState_sound puzzle state hcons.1 hcons.2 first (by rw [hs]; simp)).1
+        have h2valid := (searchState_sound puzzle state hcons.1 hcons.2 second (by rw [hs]; simp)).1
+        have h1eq : first = sol := huniq first h1valid
+        have h2eq : second = sol := huniq second h2valid
+        rw [hs] at hnd
+        have hne := (List.nodup_cons.mp hnd).1
+        apply hne
+        rw [h1eq, ← h2eq]; simp
+
+theorem solve_unique_solution (puzzle solution : Grid)
+    (huniq : (solve puzzle 2).1 = 1) (hsol : ValidSolution puzzle solution) :
+    (solve puzzle 2).2 = some solution := by
+  obtain ⟨u, _, hu⟩ := (solve_unique_iff puzzle).mp huniq
+  obtain ⟨_, out, hout, hvalid⟩ := solve_complete puzzle solution 2 (by omega) hsol
+  rw [hout, hu out hvalid, hu solution hsol]
+
 end Qedoku
