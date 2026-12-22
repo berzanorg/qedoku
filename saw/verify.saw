@@ -146,3 +146,46 @@ scan_naked_singles_ov <- llvm_verify bitcode "kernels.scanNakedSingles" [] false
     (scan_mask_spec {{ scanNakedSingles }}) (w4_unint_z3 []);
 scan_bivalue_ov <- llvm_verify bitcode "kernels.scanBivalue" [] false
     (scan_mask_spec {{ scanBivalue }}) (w4_unint_z3 []);
+
+let find_first_cell_spec = do {
+    mask <- llvm_fresh_var "mask" band_vec_t;
+    llvm_execute_func [llvm_term mask];
+    llvm_return (llvm_term {{ findFirstCell mask }});
+};
+
+find_first_cell_ov <- llvm_verify bitcode "kernels.findFirstCell" [] false
+    find_first_cell_spec (w4_unint_z3 []);
+
+let cell_candidates_spec = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_readonly_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    cell <- llvm_fresh_var "cell" (llvm_int 8);
+
+    llvm_execute_func [state_ptr, llvm_term cell];
+
+    llvm_return (llvm_term {{ cellCandidates (candidates, assigned) cell }});
+};
+
+cell_candidates_ov <- llvm_verify bitcode "kernels.cellCandidates" [] false
+    cell_candidates_spec (w4_unint_z3 []);
+
+let step_naked_single_spec = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    llvm_execute_func [state_ptr];
+
+    let result = {{ stepNakedSingle (candidates, assigned) }};
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term {{ result.1.0 }}, llvm_term {{ result.1.1 }}]);
+    llvm_return (llvm_term {{ result.0 }});
+};
+
+step_naked_single_ov <- llvm_verify bitcode "root.stepNakedSingle"
+    [has_contradiction_ov, scan_naked_singles_ov, find_first_cell_ov, cell_candidates_ov, assign_cell_ov]
+    false step_naked_single_spec
+    (w4_unint_z3 ["hasContradiction", "scanNakedSingles", "findFirstCell", "cellCandidates", "assignCell"]);

@@ -153,3 +153,56 @@ scanBivalue (candidates, assigned) =
     two && (~three) && (~assigned) && allCellsMask
   where
     (_, two, three) = candidateCounts candidates
+
+ctz27 : [32] -> [8]
+ctz27 x =
+    foldl (\acc i -> if ((x >> i) && 1) != 0 then i else acc) 27 [26, 25 .. 0]
+
+findFirstCell : BandVec -> [8]
+findFirstCell mask =
+    if b0 != 0 then ctz27 b0
+    else if b1 != 0 then 27 + ctz27 b1
+    else if b2 != 0 then 54 + ctz27 b2
+    else 81
+  where
+    b0 = (mask @ 0) && allBandCells
+    b1 = (mask @ 1) && allBandCells
+    b2 = (mask @ 2) && allBandCells
+
+cellCandidates : State -> [8] -> [16]
+cellCandidates (candidates, _) cell =
+    if cell >= 81 then 0
+    else foldl (||) 0
+        [ if (((candidates @ d) @ band) && bitMask) != 0 then (1 : [16]) << d else 0
+        | d <- [0..8]
+        ]
+  where
+    band = cell / 27
+    bitMask = (1 : [32]) << (cell % 27)
+
+ctz16 : [16] -> [8]
+ctz16 x =
+    foldl (\acc i -> if ((x >> i) && 1) != 0 then i else acc) 16 [15, 14 .. 0]
+
+stepProgress : [8]
+stepProgress = 0
+
+stepDone : [8]
+stepDone = 1
+
+stepContradiction : [8]
+stepContradiction = 2
+
+stepNakedSingle : State -> ([8], State)
+stepNakedSingle state =
+    if hasContradiction state then (stepContradiction, state)
+    else if cell == 81 then (stepDone, state)
+    else if mask == 0 then (stepContradiction, state)
+    else if ok then (stepProgress, nextState)
+    else (stepContradiction, nextState)
+  where
+    singles = scanNakedSingles state
+    cell = findFirstCell singles
+    mask = cellCandidates state cell
+    digit = ctz16 mask + 1
+    (ok, nextState) = assignCell state cell digit

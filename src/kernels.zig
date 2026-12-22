@@ -17,6 +17,12 @@ pub const State = extern struct {
     assigned: [4]u32 align(16),
 };
 
+pub const StepStatus = enum(u8) {
+    progress = 0,
+    done = 1,
+    contradiction = 2,
+};
+
 // Bits 1 through 9 set, representing a complete set of Sudoku digits.
 const full_digit_mask: u16 = 0x3FE;
 
@@ -178,6 +184,31 @@ pub fn scanBivalue(state: *const State) callconv(.c) BandVec {
     return two & ~three & unassigned;
 }
 
+/// Returns the lowest set cell index (0 through 80) in `mask`, or `cell_count` if none are set.
+pub fn findFirstCell(mask: BandVec) callconv(.c) u8 {
+    const b0 = mask[0] & all_band_cells;
+    if (b0 != 0) return @intCast(@ctz(b0));
+    const b1 = mask[1] & all_band_cells;
+    if (b1 != 0) return band_cell_count + @as(u8, @intCast(@ctz(b1)));
+    const b2 = mask[2] & all_band_cells;
+    if (b2 != 0) return 2 * band_cell_count + @as(u8, @intCast(@ctz(b2)));
+    return cell_count;
+}
+
+/// Returns a 9-bit mask of candidate digits (bit `d` for digit `d + 1`) at `cell`.
+pub fn cellCandidates(state: *const State, cell: u8) callconv(.c) u16 {
+    if (cell >= cell_count) return 0;
+
+    const band: usize = cell / band_cell_count;
+    const bit_mask: u32 = @as(u32, 1) << @intCast(cell % band_cell_count);
+    var mask: u16 = 0;
+    inline for (0..side_length) |d| {
+        const present: u16 = @intFromBool((state.candidates[d][band] & bit_mask) != 0);
+        mask |= present << @intCast(d);
+    }
+    return mask;
+}
+
 comptime {
     @export(&isValidRow, .{ .name = "qedoku_is_valid_row" });
     @export(&isValidColumn, .{ .name = "qedoku_is_valid_column" });
@@ -187,6 +218,8 @@ comptime {
     @export(&hasContradiction, .{ .name = "qedoku_has_contradiction" });
     @export(&scanNakedSingles, .{ .name = "qedoku_scan_naked_singles" });
     @export(&scanBivalue, .{ .name = "qedoku_scan_bivalue" });
+    @export(&findFirstCell, .{ .name = "qedoku_find_first_cell" });
+    @export(&cellCandidates, .{ .name = "qedoku_cell_candidates" });
 }
 
 pub const test_valid_solution: Grid = .{
@@ -298,4 +331,24 @@ test "candidate scans detect contradictions, naked singles, and bivalue cells" {
     // Clearing the last candidate of cell 0 triggers a contradiction.
     state.candidates[0][0] &= ~@as(u32, 1 << 0);
     try std.testing.expect(hasContradiction(&state));
+}
+
+test "findFirstCell and cellCandidates extract cell indices and candidate masks" {
+    try std.testing.expectEqual(@as(u8, cell_count), findFirstCell(@splat(0)));
+    try std.testing.expectEqual(@as(u8, 0), findFirstCell(.{ 1, 0, 0, 0 }));
+    try std.testing.expectEqual(@as(u8, 27), findFirstCell(.{ 0, 1, 0, 0 }));
+    try std.testing.expectEqual(@as(u8, 80), findFirstCell(.{ 0, 0, 1 << 26, 0 }));
+    try std.testing.expectEqual(@as(u8, cell_count), findFirstCell(.{ 0xF800_0000, 0, 0, 0xFFFF_FFFF }));
+
+    var state: State = .{
+        .candidates = @splat(@as([4]u32, all_cells_mask)),
+        .assigned = @splat(0),
+    };
+    try std.testing.expectEqual(@as(u16, 0x1FF), cellCandidates(&state, 0));
+    try std.testing.expectEqual(@as(u16, 0), cellCandidates(&state, cell_count));
+
+    for (0..side_length) |d| {
+        if (d != 4) state.candidates[d][1] &= ~@as(u32, 1 << 3);
+    }
+    try std.testing.expectEqual(@as(u16, 1 << 4), cellCandidates(&state, 30));
 }

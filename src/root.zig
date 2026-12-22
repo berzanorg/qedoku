@@ -9,6 +9,7 @@ pub const BandVec = kernels.BandVec;
 pub const all_band_cells = kernels.all_band_cells;
 pub const all_cells_mask = kernels.all_cells_mask;
 pub const State = kernels.State;
+pub const StepStatus = kernels.StepStatus;
 
 pub const isValidRow = kernels.isValidRow;
 pub const isValidColumn = kernels.isValidColumn;
@@ -18,6 +19,8 @@ pub const assignCellMasked = kernels.assignCellMasked;
 pub const hasContradiction = kernels.hasContradiction;
 pub const scanNakedSingles = kernels.scanNakedSingles;
 pub const scanBivalue = kernels.scanBivalue;
+pub const findFirstCell = kernels.findFirstCell;
+pub const cellCandidates = kernels.cellCandidates;
 
 const cell_masks: [cell_count][4]u32 align(16) = blk: {
     var masks: [cell_count][4]u32 = undefined;
@@ -90,6 +93,32 @@ pub fn initState(puzzle: *const Grid, out: *State) callconv(.c) bool {
     return ok;
 }
 
+/// Assigns one unassigned naked single, reporting progress, completion, or contradiction.
+pub fn stepNakedSingle(state: *State) callconv(.c) StepStatus {
+    if (hasContradiction(state)) return .contradiction;
+
+    const singles = scanNakedSingles(state);
+    const cell = findFirstCell(singles);
+    if (cell == cell_count) return .done;
+
+    const mask = cellCandidates(state, cell);
+    if (mask == 0) return .contradiction;
+    const digit: u8 = @as(u8, @intCast(@ctz(mask))) + 1;
+    if (!assignCell(state, cell, digit)) return .contradiction;
+    return .progress;
+}
+
+/// Repeatedly assigns naked singles until none remain or a contradiction is found.
+pub fn propagateNakedSingles(state: *State) callconv(.c) bool {
+    while (true) {
+        switch (stepNakedSingle(state)) {
+            .progress => {},
+            .done => return true,
+            .contradiction => return false,
+        }
+    }
+}
+
 /// Reports whether `solution` is a complete valid Sudoku grid matching every clue in `puzzle`.
 pub fn isValidSolution(puzzle: *const Grid, solution: *const Grid) callconv(.c) bool {
     for (0..side_length) |unit| {
@@ -107,6 +136,8 @@ comptime {
     @export(&isValidSolution, .{ .name = "qedoku_is_valid_solution" });
     @export(&assignCell, .{ .name = "qedoku_assign_cell" });
     @export(&initState, .{ .name = "qedoku_init_state" });
+    @export(&stepNakedSingle, .{ .name = "qedoku_step_naked_single" });
+    @export(&propagateNakedSingles, .{ .name = "qedoku_propagate_naked_singles" });
 }
 
 test "isValidSolution accepts valid solutions and rejects invalid ones" {
@@ -160,6 +191,24 @@ test "initState initializes valid puzzles and rejects conflicting clues" {
     var invalid_clue: Grid = @splat(0);
     invalid_clue[0] = 10;
     try std.testing.expect(!initState(&invalid_clue, &state));
+}
+
+test "propagateNakedSingles solves forced cells and detects contradictions" {
+    var puzzle = kernels.test_valid_solution;
+    puzzle[0] = 0;
+    puzzle[1] = 0;
+
+    var state: State = undefined;
+    try std.testing.expect(initState(&puzzle, &state));
+    try std.testing.expect(propagateNakedSingles(&state));
+    try std.testing.expectEqual(@as([4]u32, all_cells_mask), state.assigned);
+    try std.testing.expectEqual(@as(u16, 1 << (kernels.test_valid_solution[0] - 1)), cellCandidates(&state, 0));
+    try std.testing.expectEqual(@as(u16, 1 << (kernels.test_valid_solution[1] - 1)), cellCandidates(&state, 1));
+    try std.testing.expectEqual(StepStatus.done, stepNakedSingle(&state));
+
+    state.candidates[kernels.test_valid_solution[0] - 1][0] &= ~@as(u32, 1);
+    try std.testing.expectEqual(StepStatus.contradiction, stepNakedSingle(&state));
+    try std.testing.expect(!propagateNakedSingles(&state));
 }
 
 test {
