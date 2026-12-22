@@ -23,6 +23,7 @@ pub const findFirstCell = kernels.findFirstCell;
 pub const cellCandidates = kernels.cellCandidates;
 pub const scanHiddenSinglesForDigit = kernels.scanHiddenSinglesForDigit;
 pub const reduceBoxLineForDigit = kernels.reduceBoxLineForDigit;
+pub const scanMinCandidates = kernels.scanMinCandidates;
 
 const cell_masks: [cell_count][4]u32 align(16) = blk: {
     var masks: [cell_count][4]u32 = undefined;
@@ -204,6 +205,11 @@ pub fn propagate(state: *State) callconv(.c) bool {
     }
 }
 
+/// Selects an unassigned cell with the fewest remaining candidates, or `cell_count` if all are assigned.
+pub fn selectBranchCell(state: *const State) callconv(.c) u8 {
+    return findFirstCell(scanMinCandidates(state));
+}
+
 /// Reports whether `solution` is a complete valid Sudoku grid matching every clue in `puzzle`.
 pub fn isValidSolution(puzzle: *const Grid, solution: *const Grid) callconv(.c) bool {
     for (0..side_length) |unit| {
@@ -228,6 +234,7 @@ comptime {
     @export(&stepBoxLine, .{ .name = "qedoku_step_box_line" });
     @export(&stepPropagate, .{ .name = "qedoku_step_propagate" });
     @export(&propagate, .{ .name = "qedoku_propagate" });
+    @export(&selectBranchCell, .{ .name = "qedoku_select_branch_cell" });
 }
 
 test "isValidSolution accepts valid solutions and rejects invalid ones" {
@@ -357,6 +364,22 @@ test "propagate cascades locked candidates into singles until fixpoint" {
     state.candidates[0][0] &= ~@as(u32, 1 << 12);
     try std.testing.expectEqual(StepStatus.contradiction, stepPropagate(&state));
     try std.testing.expect(!propagate(&state));
+}
+
+test "selectBranchCell chooses the minimum candidate unassigned cell or cell_count" {
+    var state: State = .{
+        .candidates = @splat(@as([4]u32, all_cells_mask)),
+        .assigned = @splat(0),
+    };
+    try std.testing.expectEqual(@as(u8, 0), selectBranchCell(&state));
+
+    for (3..side_length) |d| {
+        state.candidates[d][1] &= ~@as(u32, 1 << 4);
+    }
+    try std.testing.expectEqual(@as(u8, 31), selectBranchCell(&state));
+
+    state.assigned = all_cells_mask;
+    try std.testing.expectEqual(@as(u8, cell_count), selectBranchCell(&state));
 }
 
 test {

@@ -304,3 +304,22 @@ step_propagate_ov <- llvm_verify bitcode "root.stepPropagate"
     [step_naked_single_ov, step_hidden_single_ov, step_box_line_ov]
     false step_propagate_spec
     (w4_unint_z3 ["stepNakedSingle", "stepHiddenSingle", "stepBoxLine"]);
+
+scan_min_candidates_ov <- llvm_verify bitcode "kernels.scanMinCandidates" [] false
+    (scan_mask_spec {{ scanMinCandidates }}) (w4_unint_z3 []);
+
+let select_branch_cell_spec = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_readonly_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    llvm_execute_func [state_ptr];
+
+    llvm_return (llvm_term {{ selectBranchCell (candidates, assigned) }});
+};
+
+select_branch_cell_ov <- llvm_verify bitcode "root.selectBranchCell"
+    [scan_min_candidates_ov, find_first_cell_ov]
+    false select_branch_cell_spec
+    (w4_unint_z3 ["scanMinCandidates", "findFirstCell"]);

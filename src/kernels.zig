@@ -327,6 +327,66 @@ pub fn reduceBoxLineForDigit(candidates: BandVec) callconv(.c) BandVec {
     return candidates & ~(row_clear | col_clear);
 }
 
+inline fn fullAdderSum(a: BandVec, b: BandVec, c: BandVec) BandVec {
+    return a ^ b ^ c;
+}
+
+inline fn fullAdderCarry(a: BandVec, b: BandVec, c: BandVec) BandVec {
+    return (a & b) | ((a ^ b) & c);
+}
+
+inline fn bandNonZero(v: BandVec) bool {
+    return (v[0] | v[1] | v[2]) != 0;
+}
+
+/// Returns the bitmask of unassigned cells with the fewest remaining candidates.
+pub fn scanMinCandidates(state: *const State) callconv(.c) BandVec {
+    const candidates: *const [side_length]BandVec = @ptrCast(&state.candidates);
+    const assigned: *const BandVec = @ptrCast(&state.assigned);
+    const unassigned = ~assigned.* & all_cells_mask;
+
+    const s0 = fullAdderSum(candidates[0], candidates[1], candidates[2]);
+    const k0 = fullAdderCarry(candidates[0], candidates[1], candidates[2]);
+    const s1 = fullAdderSum(candidates[3], candidates[4], candidates[5]);
+    const k1 = fullAdderCarry(candidates[3], candidates[4], candidates[5]);
+    const s2 = fullAdderSum(candidates[6], candidates[7], candidates[8]);
+    const k2 = fullAdderCarry(candidates[6], candidates[7], candidates[8]);
+
+    const b0 = fullAdderSum(s0, s1, s2);
+    const ka = fullAdderCarry(s0, s1, s2);
+    const t1 = fullAdderSum(k0, k1, k2);
+    const kb = fullAdderCarry(k0, k1, k2);
+
+    const b1 = t1 ^ ka;
+    const kc = t1 & ka;
+    const b2 = kb ^ kc;
+    const b3 = kb & kc;
+
+    const nb0 = ~b0;
+    const nb1 = ~b1;
+    const nb2 = ~b2;
+    const nb3 = ~b3;
+
+    const m2 = nb3 & nb2 & b1 & nb0 & unassigned;
+    if (bandNonZero(m2)) return m2;
+    const m3 = nb3 & nb2 & b1 & b0 & unassigned;
+    if (bandNonZero(m3)) return m3;
+    const m4 = nb3 & b2 & nb1 & nb0 & unassigned;
+    if (bandNonZero(m4)) return m4;
+    const m5 = nb3 & b2 & nb1 & b0 & unassigned;
+    if (bandNonZero(m5)) return m5;
+    const m6 = nb3 & b2 & b1 & nb0 & unassigned;
+    if (bandNonZero(m6)) return m6;
+    const m7 = nb3 & b2 & b1 & b0 & unassigned;
+    if (bandNonZero(m7)) return m7;
+    const m8 = b3 & nb2 & nb1 & nb0 & unassigned;
+    if (bandNonZero(m8)) return m8;
+    const m9 = b3 & nb2 & nb1 & b0 & unassigned;
+    if (bandNonZero(m9)) return m9;
+
+    return unassigned;
+}
+
 comptime {
     @export(&isValidRow, .{ .name = "qedoku_is_valid_row" });
     @export(&isValidColumn, .{ .name = "qedoku_is_valid_column" });
@@ -340,6 +400,7 @@ comptime {
     @export(&cellCandidates, .{ .name = "qedoku_cell_candidates" });
     @export(&scanHiddenSinglesForDigit, .{ .name = "qedoku_scan_hidden_singles_for_digit" });
     @export(&reduceBoxLineForDigit, .{ .name = "qedoku_reduce_box_line_for_digit" });
+    @export(&scanMinCandidates, .{ .name = "qedoku_scan_min_candidates" });
 }
 
 pub const test_valid_solution: Grid = .{
@@ -520,4 +581,35 @@ test "reduceBoxLineForDigit applies pointing and claiming eliminations" {
     const after_c2b = reduceBoxLineForDigit(col_to_box);
     try std.testing.expectEqual(@as(u32, 0), after_c2b[0] & (box_0_bits & ~col0_mask));
     try std.testing.expectEqual(col0_mask, after_c2b[0] & col0_mask);
+}
+
+test "scanMinCandidates prefers the fewest remaining candidates among unassigned cells" {
+    var state: State = .{
+        .candidates = @splat(@as([4]u32, all_cells_mask)),
+        .assigned = @splat(0),
+    };
+    try std.testing.expectEqual(all_cells_mask, scanMinCandidates(&state));
+
+    // Give cell 5 four candidates and cell 30 three candidates; scanMinCandidates selects cell 30.
+    for (4..side_length) |d| {
+        state.candidates[d][0] &= ~@as(u32, 1 << 5);
+    }
+    for (3..side_length) |d| {
+        state.candidates[d][1] &= ~@as(u32, 1 << 3);
+    }
+    try std.testing.expectEqual(@as(BandVec, .{ 0, 1 << 3, 0, 0 }), scanMinCandidates(&state));
+
+    // Give cell 10 two candidates; bivalue takes priority over 3 candidates.
+    for (2..side_length) |d| {
+        state.candidates[d][0] &= ~@as(u32, 1 << 10);
+    }
+    try std.testing.expectEqual(@as(BandVec, .{ 1 << 10, 0, 0, 0 }), scanMinCandidates(&state));
+
+    // Assigning cell 10 falls back to cell 30 (3 candidates).
+    state.assigned[0] |= 1 << 10;
+    try std.testing.expectEqual(@as(BandVec, .{ 0, 1 << 3, 0, 0 }), scanMinCandidates(&state));
+
+    // All cells assigned returns zero.
+    state.assigned = all_cells_mask;
+    try std.testing.expectEqual(@as(BandVec, @splat(0)), scanMinCandidates(&state));
 }

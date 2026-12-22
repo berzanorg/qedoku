@@ -3450,4 +3450,209 @@ theorem propagate_preserves (puzzle solution : Grid) (state : State)
     res.1 = true ∧ SolutionFitsState solution res.2 :=
   propagateFuel_preserves puzzle solution hsol (progressMeasure state + 1) state (by omega) hfits
 
+def bandVecXor (a b : BandVec) : BandVec :=
+  fun band => a band ^^^ b band
+
+def fullAdderSum (a b c : BandVec) : BandVec :=
+  bandVecXor (bandVecXor a b) c
+
+def fullAdderCarry (a b c : BandVec) : BandVec :=
+  bandVecOr (bandVecAnd a b) (bandVecAnd (bandVecXor a b) c)
+
+def pickMinMask (unassigned : BandVec) : List BandVec → BandVec
+  | [] => unassigned
+  | m :: rest =>
+    let masked := bandVecAnd m unassigned
+    if vecNonZero masked then masked else pickMinMask unassigned rest
+
+def scanMinCandidates (state : State) : BandVec :=
+  let unassigned := bandVecAnd (bandVecNot state.assigned) allCellsMask
+  let c0 := state.candidates ⟨0, by omega⟩
+  let c1 := state.candidates ⟨1, by omega⟩
+  let c2 := state.candidates ⟨2, by omega⟩
+  let c3 := state.candidates ⟨3, by omega⟩
+  let c4 := state.candidates ⟨4, by omega⟩
+  let c5 := state.candidates ⟨5, by omega⟩
+  let c6 := state.candidates ⟨6, by omega⟩
+  let c7 := state.candidates ⟨7, by omega⟩
+  let c8 := state.candidates ⟨8, by omega⟩
+  let s0 := fullAdderSum c0 c1 c2
+  let k0 := fullAdderCarry c0 c1 c2
+  let s1 := fullAdderSum c3 c4 c5
+  let k1 := fullAdderCarry c3 c4 c5
+  let s2 := fullAdderSum c6 c7 c8
+  let k2 := fullAdderCarry c6 c7 c8
+  let b0 := fullAdderSum s0 s1 s2
+  let ka := fullAdderCarry s0 s1 s2
+  let t1 := fullAdderSum k0 k1 k2
+  let kb := fullAdderCarry k0 k1 k2
+  let b1 := bandVecXor t1 ka
+  let kc := bandVecAnd t1 ka
+  let b2 := bandVecXor kb kc
+  let b3 := bandVecAnd kb kc
+  let nb0 := bandVecNot b0
+  let nb1 := bandVecNot b1
+  let nb2 := bandVecNot b2
+  let nb3 := bandVecNot b3
+  pickMinMask unassigned [
+    bandVecAnd (bandVecAnd (bandVecAnd nb3 nb2) b1) nb0,
+    bandVecAnd (bandVecAnd (bandVecAnd nb3 nb2) b1) b0,
+    bandVecAnd (bandVecAnd (bandVecAnd nb3 b2) nb1) nb0,
+    bandVecAnd (bandVecAnd (bandVecAnd nb3 b2) nb1) b0,
+    bandVecAnd (bandVecAnd (bandVecAnd nb3 b2) b1) nb0,
+    bandVecAnd (bandVecAnd (bandVecAnd nb3 b2) b1) b0,
+    bandVecAnd (bandVecAnd (bandVecAnd b3 nb2) nb1) nb0,
+    bandVecAnd (bandVecAnd (bandVecAnd b3 nb2) nb1) b0
+  ]
+
+def selectBranchCell (state : State) : UInt8 :=
+  findFirstCell (scanMinCandidates state)
+
+def AllAssigned (state : State) : Prop :=
+  ∀ cell : Fin 81, hasCellBit state.assigned cell = true
+
+private theorem unassigned_hasCellBit (state : State) (cell : Fin 81) :
+    hasCellBit (bandVecAnd (bandVecNot state.assigned) allCellsMask) cell =
+      !hasCellBit state.assigned cell := by
+  unfold hasCellBit bandVecAnd bandVecNot allCellsMask
+  have hlt3 : (cellBand cell).val < 3 := by dsimp [cellBand]; omega
+  have hlt27 : cellBitPos cell < 27 := by unfold cellBitPos; omega
+  have hlt32 : cellBitPos cell < 32 := by omega
+  simp only [UInt32.toBitVec_and, BitVec.getLsbD_and, UInt32.toBitVec_not, BitVec.getLsbD_not,
+    hlt3, ↓reduceIte, allBandCells_getLsbD ⟨cellBitPos cell, hlt27⟩, decide_eq_true hlt32,
+    Bool.true_and, Bool.and_true]
+
+private theorem exists_cell_of_vecNonZero_masked (a b : BandVec)
+    (h : vecNonZero (bandVecAnd a (bandVecAnd b allCellsMask)) = true) :
+    ∃ cell : Fin 81, hasCellBit (bandVecAnd a (bandVecAnd b allCellsMask)) cell = true := by
+  have heq : bandVecAnd a (bandVecAnd b allCellsMask) = bandVecAnd (bandVecAnd a b) allCellsMask := by
+    funext band
+    apply UInt32.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq
+    intro k _
+    simp only [bandVecAnd, UInt32.toBitVec_and, BitVec.getLsbD_and, Bool.and_assoc]
+  rw [heq] at h ⊢
+  obtain ⟨cell, hcell⟩ := exists_cell_of_vecNonZero_and_allCellsMask (bandVecAnd a b) h
+  refine ⟨cell, ?_⟩
+  unfold hasCellBit bandVecAnd allCellsMask
+  have hlt3 : (cellBand cell).val < 3 := by dsimp [cellBand]; omega
+  have hlt27 : cellBitPos cell < 27 := by unfold cellBitPos; omega
+  simp only [UInt32.toBitVec_and, BitVec.getLsbD_and, hlt3, ↓reduceIte,
+    allBandCells_getLsbD ⟨cellBitPos cell, hlt27⟩, Bool.and_true]
+  unfold hasCellBit bandVecAnd at hcell
+  rw [UInt32.toBitVec_and, BitVec.getLsbD_and] at hcell
+  exact hcell
+
+private theorem pickMinMask_unassigned (state : State) (ms : List BandVec) (cell : Fin 81)
+    (h : hasCellBit (pickMinMask (bandVecAnd (bandVecNot state.assigned) allCellsMask) ms) cell = true) :
+    hasCellBit state.assigned cell = false := by
+  induction ms with
+  | nil =>
+    unfold pickMinMask at h
+    rw [unassigned_hasCellBit] at h
+    simpa using h
+  | cons m rest ih =>
+    unfold pickMinMask at h
+    dsimp only at h
+    by_cases hnz : vecNonZero (bandVecAnd m (bandVecAnd (bandVecNot state.assigned) allCellsMask)) = true
+    · simp only [hnz, ↓reduceIte] at h
+      unfold hasCellBit bandVecAnd at h
+      rw [UInt32.toBitVec_and, BitVec.getLsbD_and, Bool.and_eq_true] at h
+      have hu : hasCellBit (bandVecAnd (bandVecNot state.assigned) allCellsMask) cell = true := h.2
+      rw [unassigned_hasCellBit] at hu
+      simpa using hu
+    · simp only [hnz, Bool.false_eq_true, ↓reduceIte] at h
+      exact ih h
+
+private theorem pickMinMask_exists (state : State) (ms : List BandVec) (cell : Fin 81)
+    (hu : hasCellBit state.assigned cell = false) :
+    ∃ c : Fin 81,
+      hasCellBit (pickMinMask (bandVecAnd (bandVecNot state.assigned) allCellsMask) ms) c = true := by
+  induction ms with
+  | nil =>
+    unfold pickMinMask
+    refine ⟨cell, ?_⟩
+    rw [unassigned_hasCellBit, hu]; rfl
+  | cons m rest ih =>
+    unfold pickMinMask
+    dsimp only
+    by_cases hnz : vecNonZero (bandVecAnd m (bandVecAnd (bandVecNot state.assigned) allCellsMask)) = true
+    · simp only [hnz, ↓reduceIte]
+      exact exists_cell_of_vecNonZero_masked m (bandVecNot state.assigned) hnz
+    · simp only [hnz, Bool.false_eq_true, ↓reduceIte]
+      exact ih
+
+theorem scanMinCandidates_unassigned (state : State) (cell : Fin 81)
+    (h : hasCellBit (scanMinCandidates state) cell = true) :
+    hasCellBit state.assigned cell = false :=
+  pickMinMask_unassigned state _ cell h
+
+private theorem findFirstCell_lt_81_of_hasCellBit (mask : BandVec) (cell : Fin 81)
+    (h : hasCellBit mask cell = true) :
+    (findFirstCell mask).toNat < 81 := by
+  have hneOfBit : ∀ (b : Fin 3), cellBand cell = ⟨b.val, by omega⟩ →
+      mask ⟨b.val, by omega⟩ &&& allBandCells ≠ 0 := by
+    intro b hcb hzero
+    have hz : (mask ⟨b.val, by omega⟩ &&& allBandCells).toBitVec.getLsbD (cellBitPos cell) = false := by
+      rw [hzero]; simp
+    have hlt27 : cellBitPos cell < 27 := by unfold cellBitPos; omega
+    rw [UInt32.toBitVec_and, BitVec.getLsbD_and, allBandCells_getLsbD ⟨cellBitPos cell, hlt27⟩,
+      Bool.and_true] at hz
+    unfold hasCellBit at h; rw [hcb] at h; rw [h] at hz; cases hz
+  unfold findFirstCell
+  by_cases h0 : (mask ⟨0, by omega⟩ &&& allBandCells != 0) = true
+  · simp only [h0, ↓reduceIte]
+    have hc := ctz27_spec (mask ⟨0, by omega⟩) (by simpa using h0)
+    omega
+  · simp only [h0, Bool.false_eq_true, ↓reduceIte]
+    by_cases h1 : (mask ⟨1, by omega⟩ &&& allBandCells != 0) = true
+    · simp only [h1, ↓reduceIte]
+      have hc := ctz27_spec (mask ⟨1, by omega⟩) (by simpa using h1)
+      rw [UInt8.toNat_add]; change (27 + _) % 256 < 81; have := hc.1; omega
+    · simp only [h1, Bool.false_eq_true, ↓reduceIte]
+      by_cases h2 : (mask ⟨2, by omega⟩ &&& allBandCells != 0) = true
+      · simp only [h2, ↓reduceIte]
+        have hc := ctz27_spec (mask ⟨2, by omega⟩) (by simpa using h2)
+        rw [UInt8.toNat_add]; change (54 + _) % 256 < 81; have := hc.1; omega
+      · exfalso
+        have hcb : (cellBand cell).val = 0 ∨ (cellBand cell).val = 1 ∨ (cellBand cell).val = 2 := by
+          dsimp [cellBand]; omega
+        rcases hcb with hb | hb | hb
+        · exact hneOfBit ⟨0, by omega⟩ (by ext; exact hb) (by simpa using h0)
+        · exact hneOfBit ⟨1, by omega⟩ (by ext; exact hb) (by simpa using h1)
+        · exact hneOfBit ⟨2, by omega⟩ (by ext; exact hb) (by simpa using h2)
+
+theorem selectBranchCell_unassigned (state : State)
+    (h : (selectBranchCell state).toNat < 81) :
+    hasCellBit state.assigned ⟨(selectBranchCell state).toNat, h⟩ = false :=
+  scanMinCandidates_unassigned state ⟨(selectBranchCell state).toNat, h⟩
+    (findFirstCell_spec (scanMinCandidates state) h)
+
+theorem selectBranchCell_eq_81_iff_allAssigned (state : State) :
+    selectBranchCell state = 81 ↔ AllAssigned state := by
+  constructor
+  · intro h81 cell
+    cases hc : hasCellBit state.assigned cell with
+    | true => rfl
+    | false =>
+      exfalso
+      obtain ⟨c, hc'⟩ := pickMinMask_exists state _ cell hc
+      have hlt := findFirstCell_lt_81_of_hasCellBit (scanMinCandidates state) c hc'
+      change (selectBranchCell state).toNat < 81 at hlt
+      rw [h81] at hlt
+      have : (81 : UInt8).toNat = 81 := by decide
+      omega
+  · intro hall
+    by_cases h81 : selectBranchCell state = 81
+    · exact h81
+    · exfalso
+      have hle := findFirstCell_le (scanMinCandidates state)
+      have hne : (selectBranchCell state).toNat ≠ 81 := by
+        intro heq; apply h81; exact uint8_eq_of_toNat heq
+      have hlt : (selectBranchCell state).toNat < 81 := by
+        change (selectBranchCell state).toNat ≤ 81 at hle
+        omega
+      have hf := selectBranchCell_unassigned state hlt
+      have ht := hall ⟨(selectBranchCell state).toNat, hlt⟩
+      rw [ht] at hf; cases hf
+
 end Qedoku

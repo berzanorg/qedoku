@@ -361,3 +361,52 @@ stepPropagate state =
   where
     (nakedStatus, nakedState) = stepNakedSingle state
     (hiddenStatus, hiddenState) = stepHiddenSingle nakedState
+
+fullAdderSum : BandVec -> BandVec -> BandVec -> BandVec
+fullAdderSum a b c = a ^ b ^ c
+
+fullAdderCarry : BandVec -> BandVec -> BandVec -> BandVec
+fullAdderCarry a b c = (a && b) || ((a ^ b) && c)
+
+scanMinCandidates : State -> BandVec
+scanMinCandidates (candidates, assigned) =
+    if vecNonZero m2 then m2
+    else if vecNonZero m3 then m3
+    else if vecNonZero m4 then m4
+    else if vecNonZero m5 then m5
+    else if vecNonZero m6 then m6
+    else if vecNonZero m7 then m7
+    else if vecNonZero m8 then m8
+    else if vecNonZero m9 then m9
+    else unassigned
+  where
+    unassigned = (~assigned) && allCellsMask
+    s0 = fullAdderSum (candidates @ 0) (candidates @ 1) (candidates @ 2)
+    k0 = fullAdderCarry (candidates @ 0) (candidates @ 1) (candidates @ 2)
+    s1 = fullAdderSum (candidates @ 3) (candidates @ 4) (candidates @ 5)
+    k1 = fullAdderCarry (candidates @ 3) (candidates @ 4) (candidates @ 5)
+    s2 = fullAdderSum (candidates @ 6) (candidates @ 7) (candidates @ 8)
+    k2 = fullAdderCarry (candidates @ 6) (candidates @ 7) (candidates @ 8)
+    b0 = fullAdderSum s0 s1 s2
+    ka = fullAdderCarry s0 s1 s2
+    t1 = fullAdderSum k0 k1 k2
+    kb = fullAdderCarry k0 k1 k2
+    b1 = t1 ^ ka
+    kc = t1 && ka
+    b2 = kb ^ kc
+    b3 = kb && kc
+    nb0 = ~b0
+    nb1 = ~b1
+    nb2 = ~b2
+    nb3 = ~b3
+    m2 = nb3 && nb2 && b1 && nb0 && unassigned
+    m3 = nb3 && nb2 && b1 && b0 && unassigned
+    m4 = nb3 && b2 && nb1 && nb0 && unassigned
+    m5 = nb3 && b2 && nb1 && b0 && unassigned
+    m6 = nb3 && b2 && b1 && nb0 && unassigned
+    m7 = nb3 && b2 && b1 && b0 && unassigned
+    m8 = b3 && nb2 && nb1 && nb0 && unassigned
+    m9 = b3 && nb2 && nb1 && b0 && unassigned
+
+selectBranchCell : State -> [8]
+selectBranchCell state = findFirstCell (scanMinCandidates state)
