@@ -1,1 +1,22 @@
 module Qedoku where
+
+type Grid = [81][8]
+
+fullDigitMask : [16]
+fullDigitMask = 0x03fe
+
+digitBit : [8] -> [16]
+digitBit digit = 1 << digit
+
+isValidDigit : [8] -> Bit
+isValidDigit digit = (digit >= 1) && (digit <= 9)
+
+rowMask : Grid -> [8] -> [16]
+rowMask grid row =
+    foldl (||) 0 [ digitBit (grid @ (row * 9 + column)) | column <- [0..8] ]
+
+isValidRow : Grid -> [8] -> Bit
+isValidRow solution row =
+    (row < 9) &&
+    and [ isValidDigit (solution @ (row * 9 + column)) | column <- [0..8] ] &&
+    (rowMask solution row == fullDigitMask)

@@ -52,13 +52,14 @@ pub fn build(b: *std.Build) void {
         "-OReleaseFast",
         // Strip debug metadata so SAW 1.5 parses the bitcode without warnings.
         "-fstrip",
-        "-fno-emit-bin",
     });
     if (!target.query.isNative()) {
         emit_llvm_ir_cmd.addArg("-target");
         emit_llvm_ir_cmd.addArg(target.query.zigTriple(b.allocator) catch @panic("OOM"));
     }
     emit_llvm_ir_cmd.addFileArg(b.path("src/root.zig"));
+    // Emit the object file into the cache so Zig runs the full ReleaseFast LLVM pipeline.
+    _ = emit_llvm_ir_cmd.addPrefixedOutputFileArg("-femit-bin=", "qedoku.o");
     const unoptimized_ir = emit_llvm_ir_cmd.addPrefixedOutputFileArg(
         "--verbose-llvm-ir=",
         "qedoku-unoptimized.ll",
