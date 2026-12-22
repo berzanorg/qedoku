@@ -326,6 +326,17 @@ def assignCell (state : State) (cell digit : UInt8) : Bool × State :=
   else
     (false, state)
 
+def initStep (acc : Bool × State) (cell : Fin 81) (clue : UInt8) : Bool × State :=
+  if !acc.1 then
+    acc
+  else if clue == 0 then
+    acc
+  else
+    assignCell acc.2 (UInt8.ofNat cell.val) clue
+
+def initState (puzzle : Grid) : Bool × State :=
+  (List.finRange 81).foldl (fun acc cell => initStep acc cell (puzzle cell)) (true, initialState)
+
 def hasCellBit (v : BandVec) (cell : Fin 81) : Bool :=
   (v (cellBand cell)).toBitVec.getLsbD (cellBitPos cell)
 
@@ -599,5 +610,35 @@ theorem assignCell_preserves (puzzle solution : Grid) (state : State) (cell : Fi
       simp [hasCellBit] at hm
       simp [hm]
     exact Bool.and_eq_true_iff.mpr ⟨hotherCand, h2⟩
+
+theorem initState_complete (puzzle solution : Grid) (hsol : ValidSolution puzzle solution) :
+    let res := initState puzzle
+    res.1 = true ∧ SolutionFitsState solution res.2 := by
+  unfold initState
+  suffices h : ∀ (cells : List (Fin 81)) (acc : Bool × State),
+      acc.1 = true → SolutionFitsState solution acc.2 →
+      let res := cells.foldl (fun a cell => initStep a cell (puzzle cell)) acc
+      res.1 = true ∧ SolutionFitsState solution res.2 by
+    exact h (List.finRange 81) (true, initialState) rfl (initialState_fits puzzle solution hsol)
+  intro cells
+  induction cells with
+  | nil => intro acc hok hfits; exact ⟨hok, hfits⟩
+  | cons cell rest ih =>
+    intro acc hok hfits
+    rw [List.foldl_cons]
+    unfold initStep
+    simp only [hok, Bool.not_true]
+    by_cases hclue : puzzle cell == 0
+    · simp only [hclue, ↓reduceIte]
+      exact ih acc hok hfits
+    · simp only [hclue, Bool.false_eq_true, ↓reduceIte]
+      have hclueNe : puzzle cell ≠ 0 := by simpa using hclue
+      have hmatch : solution cell = puzzle cell := by
+        rcases hsol.2.2.2 cell with h0 | heq
+        · exact absurd h0 hclueNe
+        · exact heq
+      rw [← hmatch]
+      have hnext := assignCell_preserves puzzle solution acc.2 cell hsol hfits
+      exact ih _ hnext.1 hnext.2
 
 end Qedoku

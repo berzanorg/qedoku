@@ -66,6 +66,27 @@ pub fn assignCell(state: *State, cell: u8, digit: u8) callconv(.c) bool {
     );
 }
 
+fn applyClue(ok: bool, state: *State, cell: u8, clue: u8) callconv(.c) bool {
+    if (!ok) return false;
+    if (clue == 0) return true;
+    return assignCell(state, cell, clue);
+}
+
+/// Initializes `out` from `puzzle`, returning `false` on an invalid clue or immediate contradiction.
+pub fn initState(puzzle: *const Grid, out: *State) callconv(.c) bool {
+    out.* = .{
+        .candidates = @splat(@as([4]u32, all_cells_mask)),
+        .assigned = @splat(0),
+    };
+
+    var ok = true;
+    for (0..cell_count) |cell| {
+        ok = applyClue(ok, out, @intCast(cell), puzzle[cell]);
+    }
+
+    return ok;
+}
+
 /// Reports whether `solution` is a complete valid Sudoku grid matching every clue in `puzzle`.
 pub fn isValidSolution(puzzle: *const Grid, solution: *const Grid) callconv(.c) bool {
     for (0..side_length) |unit| {
@@ -82,6 +103,7 @@ pub fn isValidSolution(puzzle: *const Grid, solution: *const Grid) callconv(.c) 
 comptime {
     @export(&isValidSolution, .{ .name = "qedoku_is_valid_solution" });
     @export(&assignCell, .{ .name = "qedoku_assign_cell" });
+    @export(&initState, .{ .name = "qedoku_init_state" });
 }
 
 test "isValidSolution accepts valid solutions and rejects invalid ones" {
@@ -120,6 +142,21 @@ test "assignCell eliminates peers and rejects conflicts" {
     try std.testing.expect(!assignCell(&state, side_length, 5));
     try std.testing.expect(!assignCell(&state, side_length + 1, 5));
     try std.testing.expect(!assignCell(&state, 0, 3));
+}
+
+test "initState initializes valid puzzles and rejects conflicting clues" {
+    var state: State = undefined;
+    try std.testing.expect(initState(&kernels.test_valid_solution, &state));
+    try std.testing.expectEqual(@as([4]u32, all_cells_mask), state.assigned);
+
+    var conflicting_puzzle: Grid = @splat(0);
+    conflicting_puzzle[0] = 5;
+    conflicting_puzzle[1] = 5;
+    try std.testing.expect(!initState(&conflicting_puzzle, &state));
+
+    var invalid_clue: Grid = @splat(0);
+    invalid_clue[0] = 10;
+    try std.testing.expect(!initState(&invalid_clue, &state));
 }
 
 test {

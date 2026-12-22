@@ -77,5 +77,42 @@ let assign_cell_spec = do {
     llvm_return (llvm_term {{ [result.0] }});
 };
 
-llvm_verify bitcode "root.assignCell" [] false
+assign_cell_ov <- llvm_verify bitcode "root.assignCell" [] false
     assign_cell_spec (w4_unint_z3 []);
+
+let apply_clue_spec = do {
+    ok <- llvm_fresh_var "ok" (llvm_int 1);
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    cell <- llvm_fresh_var "cell" (llvm_int 8);
+    clue <- llvm_fresh_var "clue" (llvm_int 8);
+
+    llvm_execute_func [llvm_term ok, state_ptr, llvm_term cell, llvm_term clue];
+
+    let result = {{ initStep (ok @ 0, (candidates, assigned)) (cell, clue) }};
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term {{ result.1.0 }}, llvm_term {{ result.1.1 }}]);
+    llvm_return (llvm_term {{ [result.0] }});
+};
+
+apply_clue_ov <- llvm_verify bitcode "root.applyClue" [assign_cell_ov] false
+    apply_clue_spec (w4_unint_z3 ["assignCell"]);
+
+let init_state_spec = do {
+    puzzle <- llvm_fresh_var "puzzle" (llvm_array 81 (llvm_int 8));
+    puzzle_ptr <- llvm_alloc_readonly (llvm_array 81 (llvm_int 8));
+    llvm_points_to puzzle_ptr (llvm_term puzzle);
+
+    state_ptr <- llvm_alloc_aligned 16 state_t;
+
+    llvm_execute_func [puzzle_ptr, state_ptr];
+
+    let result = {{ initState puzzle }};
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term {{ result.1.0 }}, llvm_term {{ result.1.1 }}]);
+    llvm_return (llvm_term {{ [result.0] }});
+};
+
+llvm_verify bitcode "root.initState" [apply_clue_ov] false
+    init_state_spec (w4_unint_z3 ["initStep"]);

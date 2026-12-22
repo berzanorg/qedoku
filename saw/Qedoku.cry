@@ -117,3 +117,13 @@ assignCell (candidates, assigned) cell digit =
             else (candidates @ d) && clearMask
         | d <- [0..8]
         ]
+
+initStep : (Bit, State) -> ([8], [8]) -> (Bit, State)
+initStep (ok, state) (cell, clue) =
+    if ~ok then (False, state)
+    else if clue == 0 then (True, state)
+    else assignCell state cell clue
+
+initState : Grid -> (Bit, State)
+initState puzzle =
+    foldl initStep (True, initialState) [ (cell, puzzle @ cell) | cell <- [0..80] ]
