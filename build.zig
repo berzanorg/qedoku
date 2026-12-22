@@ -45,8 +45,8 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
 
-    // Emit unoptimized and optimized ReleaseFast IR for SAW and Alive2.
-    const emit_llvm_ir_cmd = b.addSystemCommand(&.{
+    // Emit unoptimized ReleaseFast IR of the full library for SAW.
+    const emit_bitcode_ir_cmd = b.addSystemCommand(&.{
         b.graph.zig_exe,
         "build-obj",
         "-OReleaseFast",
@@ -54,29 +54,47 @@ pub fn build(b: *std.Build) void {
         "-fstrip",
     });
     if (!target.query.isNative()) {
-        emit_llvm_ir_cmd.addArg("-target");
-        emit_llvm_ir_cmd.addArg(target.query.zigTriple(b.allocator) catch @panic("OOM"));
+        emit_bitcode_ir_cmd.addArg("-target");
+        emit_bitcode_ir_cmd.addArg(target.query.zigTriple(b.allocator) catch @panic("OOM"));
     }
-    emit_llvm_ir_cmd.addFileArg(b.path("src/root.zig"));
+    emit_bitcode_ir_cmd.addFileArg(b.path("src/root.zig"));
     // Emit the object file into the cache so Zig runs the full ReleaseFast LLVM pipeline.
-    _ = emit_llvm_ir_cmd.addPrefixedOutputFileArg("-femit-bin=", "qedoku.o");
-    const unoptimized_ir = emit_llvm_ir_cmd.addPrefixedOutputFileArg(
+    _ = emit_bitcode_ir_cmd.addPrefixedOutputFileArg("-femit-bin=", "qedoku.o");
+    const bitcode_unoptimized_ir = emit_bitcode_ir_cmd.addPrefixedOutputFileArg(
         "--verbose-llvm-ir=",
         "qedoku-unoptimized.ll",
-    );
-    const optimized_ir = emit_llvm_ir_cmd.addPrefixedOutputFileArg(
-        "-femit-llvm-ir=",
-        "qedoku-optimized.ll",
     );
 
     // Assemble with LLVM 21 because SAW 1.5 cannot read LLVM 22 binary bitcode.
     const assemble_bitcode_cmd = b.addSystemCommand(&.{ "llvm-as", "-o" });
     const bitcode = assemble_bitcode_cmd.addOutputFileArg("qedoku.bc");
-    assemble_bitcode_cmd.addFileArg(unoptimized_ir);
+    assemble_bitcode_cmd.addFileArg(bitcode_unoptimized_ir);
 
     const install_bitcode = b.addInstallFile(bitcode, "bitcode/qedoku.bc");
     const bitcode_step = b.step("bitcode", "Emit LLVM bitcode");
     bitcode_step.dependOn(&install_bitcode.step);
+
+    // Emit unoptimized and optimized IR for leaf kernels only, since Alive2 is intraprocedural.
+    const emit_kernels_ir_cmd = b.addSystemCommand(&.{
+        b.graph.zig_exe,
+        "build-obj",
+        "-OReleaseFast",
+        "-fstrip",
+    });
+    if (!target.query.isNative()) {
+        emit_kernels_ir_cmd.addArg("-target");
+        emit_kernels_ir_cmd.addArg(target.query.zigTriple(b.allocator) catch @panic("OOM"));
+    }
+    emit_kernels_ir_cmd.addFileArg(b.path("src/kernels.zig"));
+    _ = emit_kernels_ir_cmd.addPrefixedOutputFileArg("-femit-bin=", "kernels.o");
+    const kernels_unoptimized_ir = emit_kernels_ir_cmd.addPrefixedOutputFileArg(
+        "--verbose-llvm-ir=",
+        "kernels-unoptimized.ll",
+    );
+    const kernels_optimized_ir = emit_kernels_ir_cmd.addPrefixedOutputFileArg(
+        "-femit-llvm-ir=",
+        "kernels-optimized.ll",
+    );
 
     const validate_cmd = b.addSystemCommand(&.{
         "alive-tv",
@@ -86,8 +104,8 @@ pub fn build(b: *std.Build) void {
         "--src-unroll=9",
         "--tgt-unroll=9",
     });
-    validate_cmd.addFileArg(unoptimized_ir);
-    validate_cmd.addFileArg(optimized_ir);
+    validate_cmd.addFileArg(kernels_unoptimized_ir);
+    validate_cmd.addFileArg(kernels_optimized_ir);
     const validate_step = b.step("validate", "Validate LLVM IR optimizations");
     validate_step.dependOn(&validate_cmd.step);
 }

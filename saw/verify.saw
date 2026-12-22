@@ -14,9 +14,46 @@ let unit_validator_spec index_name predicate = do {
     llvm_return (llvm_term {{ [predicate solution index] }});
 };
 
-llvm_verify bitcode "root.isValidRow" [] false
+is_valid_row_ov <- llvm_verify bitcode "kernels.isValidRow" [] false
     (unit_validator_spec "row" {{ isValidRow }}) (w4_unint_z3 []);
-llvm_verify bitcode "root.isValidColumn" [] false
+is_valid_column_ov <- llvm_verify bitcode "kernels.isValidColumn" [] false
     (unit_validator_spec "column" {{ isValidColumn }}) (w4_unint_z3 []);
-llvm_verify bitcode "root.isValidBox" [] false
+is_valid_box_ov <- llvm_verify bitcode "kernels.isValidBox" [] false
     (unit_validator_spec "box" {{ isValidBox }}) (w4_unint_z3 []);
+
+let matches_puzzle_row_spec = do {
+    puzzle <- llvm_fresh_var "puzzle" (llvm_array 81 (llvm_int 8));
+    puzzle_ptr <- llvm_alloc_readonly (llvm_array 81 (llvm_int 8));
+    llvm_points_to puzzle_ptr (llvm_term puzzle);
+
+    solution <- llvm_fresh_var "solution" (llvm_array 81 (llvm_int 8));
+    solution_ptr <- llvm_alloc_readonly (llvm_array 81 (llvm_int 8));
+    llvm_points_to solution_ptr (llvm_term solution);
+
+    row <- llvm_fresh_var "row" (llvm_int 8);
+
+    llvm_execute_func [puzzle_ptr, solution_ptr, llvm_term row];
+
+    llvm_return (llvm_term {{ [matchesPuzzleRow puzzle solution row] }});
+};
+
+matches_puzzle_row_ov <- llvm_verify bitcode "kernels.matchesPuzzleRow" [] false
+    matches_puzzle_row_spec (w4_unint_z3 []);
+
+let is_valid_solution_spec = do {
+    puzzle <- llvm_fresh_var "puzzle" (llvm_array 81 (llvm_int 8));
+    puzzle_ptr <- llvm_alloc_readonly (llvm_array 81 (llvm_int 8));
+    llvm_points_to puzzle_ptr (llvm_term puzzle);
+
+    solution <- llvm_fresh_var "solution" (llvm_array 81 (llvm_int 8));
+    solution_ptr <- llvm_alloc_readonly (llvm_array 81 (llvm_int 8));
+    llvm_points_to solution_ptr (llvm_term solution);
+
+    llvm_execute_func [puzzle_ptr, solution_ptr];
+
+    llvm_return (llvm_term {{ [isValidSolution puzzle solution] }});
+};
+
+llvm_verify bitcode "root.isValidSolution"
+    [is_valid_row_ov, is_valid_column_ov, is_valid_box_ov, matches_puzzle_row_ov]
+    false is_valid_solution_spec (w4_unint_z3 []);

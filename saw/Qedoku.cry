@@ -39,3 +39,22 @@ isValidColumn solution column = isValidUnit solution columnIndex column
 
 isValidBox : Grid -> [8] -> Bit
 isValidBox solution box = isValidUnit solution boxIndex box
+
+matchesClue : [8] -> [8] -> Bit
+matchesClue clue digit = (clue == 0) || (digit == clue)
+
+matchesPuzzleRow : Grid -> Grid -> [8] -> Bit
+matchesPuzzleRow puzzle solution row =
+    (row < 9) &&
+    and [ matchesClue (puzzle @ rowIndex row column) (solution @ rowIndex row column)
+        | column <- [0..8]
+        ]
+
+isValidSolution : Grid -> Grid -> Bit
+isValidSolution puzzle solution =
+    and [ isValidRow solution unit &&
+          isValidColumn solution unit &&
+          isValidBox solution unit &&
+          matchesPuzzleRow puzzle solution unit
+        | unit <- [0..8]
+        ]

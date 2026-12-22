@@ -41,6 +41,25 @@ def isValidColumn (solution : Grid) (column : UInt8) : Bool :=
 def isValidBox (solution : Grid) (box : UInt8) : Bool :=
   isValidUnit solution boxIndex box
 
+def matchesClue (clue digit : UInt8) : Bool :=
+  (clue == 0) || (digit == clue)
+
+def matchesPuzzleRow (puzzle solution : Grid) (row : UInt8) : Bool :=
+  if h : row.toNat < 9 then
+    let rowFin : Fin 9 := ⟨row.toNat, h⟩
+    (List.finRange 9).all (fun column =>
+      matchesClue (puzzle (rowIndex rowFin column)) (solution (rowIndex rowFin column)))
+  else
+    false
+
+def isValidSolution (puzzle solution : Grid) : Bool :=
+  (List.finRange 9).all (fun unit =>
+    let unitByte : UInt8 := UInt8.ofNat unit.val
+    isValidRow solution unitByte &&
+    isValidColumn solution unitByte &&
+    isValidBox solution unitByte &&
+    matchesPuzzleRow puzzle solution unitByte)
+
 def ValidDigit (digit : UInt8) : Prop :=
   1 ≤ digit ∧ digit ≤ 9
 
@@ -61,6 +80,24 @@ def ValidColumn (solution : Grid) (column : UInt8) : Prop :=
 
 def ValidBox (solution : Grid) (box : UInt8) : Prop :=
   ValidUnit solution boxIndex box
+
+def MatchesClue (clue digit : UInt8) : Prop :=
+  clue = 0 ∨ digit = clue
+
+def MatchesPuzzleRow (puzzle solution : Grid) (row : UInt8) : Prop :=
+  ∃ h : row.toNat < 9,
+    let rowFin : Fin 9 := ⟨row.toNat, h⟩
+    ∀ column : Fin 9,
+      MatchesClue (puzzle (rowIndex rowFin column)) (solution (rowIndex rowFin column))
+
+def MatchesPuzzle (puzzle solution : Grid) : Prop :=
+  ∀ cell : Fin 81, MatchesClue (puzzle cell) (solution cell)
+
+def ValidSolution (puzzle solution : Grid) : Prop :=
+  (∀ row : Fin 9, ValidRow solution (UInt8.ofNat row.val)) ∧
+  (∀ column : Fin 9, ValidColumn solution (UInt8.ofNat column.val)) ∧
+  (∀ box : Fin 9, ValidBox solution (UInt8.ofNat box.val)) ∧
+  MatchesPuzzle puzzle solution
 
 private def hasBit (mask : UInt16) (bit : Nat) : Bool :=
   mask.toBitVec.getLsbD bit
@@ -171,5 +208,46 @@ theorem isValidColumn_iff_validColumn (solution : Grid) (column : UInt8) :
 theorem isValidBox_iff_validBox (solution : Grid) (box : UInt8) :
     isValidBox solution box = true ↔ ValidBox solution box :=
   isValidUnit_iff solution boxIndex box
+
+theorem matchesPuzzleRow_iff_matchesPuzzleRow (puzzle solution : Grid) (row : UInt8) :
+    matchesPuzzleRow puzzle solution row = true ↔ MatchesPuzzleRow puzzle solution row := by
+  unfold matchesPuzzleRow MatchesPuzzleRow
+  by_cases h : row.toNat < 9
+  · simp only [dite_eq_left h, List.all_eq_true, List.mem_finRange, true_implies,
+      matchesClue, MatchesClue, Bool.or_eq_true, beq_iff_eq]
+    exact ⟨fun hcols => ⟨h, hcols⟩, fun ⟨_, hcols⟩ => hcols⟩
+  · simp [h]
+
+private theorem matchesAllRows_iff_matchesPuzzle (puzzle solution : Grid) :
+    (∀ row : Fin 9, MatchesPuzzleRow puzzle solution (UInt8.ofNat row.val)) ↔
+      MatchesPuzzle puzzle solution := by
+  constructor
+  · intro hrows cell
+    have hrow := hrows ⟨cell.val / 9, by omega⟩
+    obtain ⟨h, hcols⟩ := hrow
+    have htoNat : (UInt8.ofNat (cell.val / 9)).toNat = cell.val / 9 := by
+      rw [UInt8.toNat_ofNat']; omega
+    have hcell : rowIndex ⟨(UInt8.ofNat (cell.val / 9)).toNat, h⟩ ⟨cell.val % 9, by omega⟩ = cell := by
+      ext; simp [rowIndex, htoNat]; omega
+    rw [← hcell]
+    exact hcols ⟨cell.val % 9, by omega⟩
+  · intro hall row
+    have h : (UInt8.ofNat row.val).toNat < 9 := by
+      rw [UInt8.toNat_ofNat']; omega
+    exact ⟨h, fun column => hall (rowIndex ⟨(UInt8.ofNat row.val).toNat, h⟩ column)⟩
+
+theorem isValidSolution_iff_validSolution (puzzle solution : Grid) :
+    isValidSolution puzzle solution = true ↔ ValidSolution puzzle solution := by
+  unfold isValidSolution ValidSolution
+  simp only [List.all_eq_true, List.mem_finRange, true_implies, Bool.and_eq_true,
+    isValidRow_iff_validRow, isValidColumn_iff_validColumn, isValidBox_iff_validBox,
+    matchesPuzzleRow_iff_matchesPuzzleRow]
+  constructor
+  · intro hall
+    refine ⟨fun r => (hall r).1.1.1, fun c => (hall c).1.1.2, fun b => (hall b).1.2, ?_⟩
+    exact (matchesAllRows_iff_matchesPuzzle puzzle solution).mp (fun r => (hall r).2)
+  · rintro ⟨hrows, hcols, hboxes, hmatch⟩ unit
+    have hrowMatch := (matchesAllRows_iff_matchesPuzzle puzzle solution).mpr hmatch unit
+    exact ⟨⟨⟨hrows unit, hcols unit⟩, hboxes unit⟩, hrowMatch⟩
 
 end Qedoku
