@@ -352,3 +352,12 @@ stepBoxLine state =
     else (stepProgress, nextState)
   where
     (changed, nextState) = foldl applyBoxLineDigit (False, state) [1..9]
+
+stepPropagate : State -> ([8], State)
+stepPropagate state =
+    if nakedStatus != stepDone then (nakedStatus, nakedState)
+    else if hiddenStatus != stepDone then (hiddenStatus, hiddenState)
+    else stepBoxLine hiddenState
+  where
+    (nakedStatus, nakedState) = stepNakedSingle state
+    (hiddenStatus, hiddenState) = stepHiddenSingle nakedState

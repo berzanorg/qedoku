@@ -182,6 +182,28 @@ pub fn stepBoxLine(state: *State) callconv(.c) StepStatus {
     return .progress;
 }
 
+/// Runs one propagation step (naked single, hidden single, then locked candidates).
+pub fn stepPropagate(state: *State) callconv(.c) StepStatus {
+    const naked = stepNakedSingle(state);
+    if (naked != .done) return naked;
+
+    const hidden = stepHiddenSingle(state);
+    if (hidden != .done) return hidden;
+
+    return stepBoxLine(state);
+}
+
+/// Repeatedly propagates forced assignments and locked candidates until fixpoint or contradiction.
+pub fn propagate(state: *State) callconv(.c) bool {
+    while (true) {
+        switch (stepPropagate(state)) {
+            .progress => {},
+            .done => return true,
+            .contradiction => return false,
+        }
+    }
+}
+
 /// Reports whether `solution` is a complete valid Sudoku grid matching every clue in `puzzle`.
 pub fn isValidSolution(puzzle: *const Grid, solution: *const Grid) callconv(.c) bool {
     for (0..side_length) |unit| {
@@ -204,6 +226,8 @@ comptime {
     @export(&stepHiddenSingle, .{ .name = "qedoku_step_hidden_single" });
     @export(&propagateHiddenSingles, .{ .name = "qedoku_propagate_hidden_singles" });
     @export(&stepBoxLine, .{ .name = "qedoku_step_box_line" });
+    @export(&stepPropagate, .{ .name = "qedoku_step_propagate" });
+    @export(&propagate, .{ .name = "qedoku_propagate" });
 }
 
 test "isValidSolution accepts valid solutions and rejects invalid ones" {
@@ -313,6 +337,26 @@ test "stepBoxLine eliminates locked candidates and reports completion or contrad
         state.candidates[d][0] &= ~@as(u32, 1);
     }
     try std.testing.expectEqual(StepStatus.contradiction, stepBoxLine(&state));
+}
+
+test "propagate cascades locked candidates into singles until fixpoint" {
+    const box_0_bits: u32 = 0x001C_0E07;
+    const box_1_bits: u32 = box_0_bits << 3;
+    var state: State = .{
+        .candidates = @splat(@as([4]u32, all_cells_mask)),
+        .assigned = @splat(0),
+    };
+    // Confining box 0 to row 0 clears cell 3, leaving cell 12 as a hidden single in box 1.
+    state.candidates[0][0] = (1 << 0) | (1 << 1) | (1 << 3) | (1 << 12) | (all_band_cells & ~box_0_bits & ~box_1_bits);
+
+    try std.testing.expect(propagate(&state));
+    try std.testing.expectEqual(@as(u16, 1 << 0), cellCandidates(&state, 12));
+    try std.testing.expectEqual(@as(u32, 1 << 12), state.assigned[0] & (1 << 12));
+    try std.testing.expectEqual(StepStatus.done, stepPropagate(&state));
+
+    state.candidates[0][0] &= ~@as(u32, 1 << 12);
+    try std.testing.expectEqual(StepStatus.contradiction, stepPropagate(&state));
+    try std.testing.expect(!propagate(&state));
 }
 
 test {

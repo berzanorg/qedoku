@@ -286,3 +286,21 @@ step_box_line_ov <- llvm_verify bitcode "root.stepBoxLine"
     [has_contradiction_ov, apply_box_line_digit_ov]
     false step_box_line_spec
     (w4_unint_z3 ["hasContradiction", "applyBoxLineDigit"]);
+
+let step_propagate_spec = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    llvm_execute_func [state_ptr];
+
+    let result = {{ stepPropagate (candidates, assigned) }};
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term {{ result.1.0 }}, llvm_term {{ result.1.1 }}]);
+    llvm_return (llvm_term {{ result.0 }});
+};
+
+step_propagate_ov <- llvm_verify bitcode "root.stepPropagate"
+    [step_naked_single_ov, step_hidden_single_ov, step_box_line_ov]
+    false step_propagate_spec
+    (w4_unint_z3 ["stepNakedSingle", "stepHiddenSingle", "stepBoxLine"]);
