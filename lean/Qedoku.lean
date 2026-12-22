@@ -641,4 +641,173 @@ theorem initState_complete (puzzle solution : Grid) (hsol : ValidSolution puzzle
       have hnext := assignCell_preserves puzzle solution acc.2 cell hsol hfits
       exact ih _ hnext.1 hnext.2
 
+def scanStep (acc : BandVec × BandVec × BandVec) (c : BandVec) : BandVec × BandVec × BandVec :=
+  let (one, two, three) := acc
+  (bandVecOr one c, bandVecOr two (bandVecAnd one c), bandVecOr three (bandVecAnd two c))
+
+def candidateCounts (candidates : Fin 9 → BandVec) : BandVec × BandVec × BandVec :=
+  (List.finRange 9).foldl (fun acc d => scanStep acc (candidates d))
+    (zeroBandVec, zeroBandVec, zeroBandVec)
+
+def hasContradiction (state : State) : Bool :=
+  let (one, _, _) := candidateCounts state.candidates
+  vecNonZero (bandVecAnd allCellsMask (bandVecNot one))
+
+def scanNakedSingles (state : State) : BandVec :=
+  let (one, two, _) := candidateCounts state.candidates
+  bandVecAnd (bandVecAnd (bandVecAnd one (bandVecNot two)) (bandVecNot state.assigned)) allCellsMask
+
+def scanBivalue (state : State) : BandVec :=
+  let (_, two, three) := candidateCounts state.candidates
+  bandVecAnd (bandVecAnd (bandVecAnd two (bandVecNot three)) (bandVecNot state.assigned)) allCellsMask
+
+private theorem allBandCells_getLsbD_iff (bit : Fin 32) :
+    allBandCells.toBitVec.getLsbD bit.val = decide (bit.val < 27) := by
+  revert bit; decide
+
+private theorem foldl_scanStep_one (ds : List (Fin 9)) (c : Fin 9 → BandVec)
+    (one two three : BandVec) (cell : Fin 81) :
+    hasCellBit (ds.foldl (fun acc d => scanStep acc (c d)) (one, two, three)).1 cell =
+      (hasCellBit one cell || ds.any (fun d => hasCellBit (c d) cell)) := by
+  induction ds generalizing one two three with
+  | nil => simp
+  | cons x xs ih =>
+    rw [List.foldl_cons, ih]
+    simp only [scanStep, List.any_cons, hasCellBit, bandVecOr, UInt32.toBitVec_or, BitVec.getLsbD_or,
+      Bool.or_assoc]
+
+private theorem foldl_scanStep_two_mono (ds : List (Fin 9)) (c : Fin 9 → BandVec)
+    (one two three : BandVec) (cell : Fin 81) (htwo : hasCellBit two cell = true) :
+    hasCellBit (ds.foldl (fun acc d => scanStep acc (c d)) (one, two, three)).2.1 cell = true := by
+  induction ds generalizing one two three with
+  | nil => exact htwo
+  | cons x xs ih =>
+    rw [List.foldl_cons]
+    unfold scanStep
+    apply ih
+    unfold hasCellBit bandVecOr
+    rw [UInt32.toBitVec_or, BitVec.getLsbD_or]
+    exact Bool.or_eq_true_iff.mpr (Or.inl htwo)
+
+private theorem foldl_scanStep_two_of_one (ds : List (Fin 9)) (c : Fin 9 → BandVec)
+    (one two three : BandVec) (cell : Fin 81) (hone : hasCellBit one cell = true)
+    (hmem : ∃ d ∈ ds, hasCellBit (c d) cell = true) :
+    hasCellBit (ds.foldl (fun acc d => scanStep acc (c d)) (one, two, three)).2.1 cell = true := by
+  induction ds generalizing one two three with
+  | nil =>
+    obtain ⟨d, hd, _⟩ := hmem
+    cases hd
+  | cons x xs ih =>
+    rw [List.foldl_cons]
+    unfold scanStep
+    obtain ⟨d, hd, hcd⟩ := hmem
+    rcases List.mem_cons.mp hd with rfl | hxs
+    · apply foldl_scanStep_two_mono
+      unfold hasCellBit bandVecOr bandVecAnd
+      rw [UInt32.toBitVec_or, BitVec.getLsbD_or, UInt32.toBitVec_and, BitVec.getLsbD_and]
+      exact Bool.or_eq_true_iff.mpr (Or.inr (Bool.and_eq_true_iff.mpr ⟨hone, hcd⟩))
+    · apply ih
+      · unfold hasCellBit bandVecOr
+        rw [UInt32.toBitVec_or, BitVec.getLsbD_or]
+        exact Bool.or_eq_true_iff.mpr (Or.inl hone)
+      · exact ⟨d, hxs, hcd⟩
+
+private theorem foldl_scanStep_two_of_distinct (ds : List (Fin 9)) (c : Fin 9 → BandVec)
+    (one two three : BandVec) (cell : Fin 81) (hnd : ds.Nodup) {d1 d2 : Fin 9}
+    (h1 : d1 ∈ ds) (h2 : d2 ∈ ds) (hne : d1 ≠ d2)
+    (hc1 : hasCellBit (c d1) cell = true) (hc2 : hasCellBit (c d2) cell = true) :
+    hasCellBit (ds.foldl (fun acc d => scanStep acc (c d)) (one, two, three)).2.1 cell = true := by
+  induction ds generalizing one two three with
+  | nil => cases h1
+  | cons x xs ih =>
+    rw [List.foldl_cons]
+    unfold scanStep
+    have hnd_xs : xs.Nodup := (List.nodup_cons.mp hnd).2
+    rcases List.mem_cons.mp h1 with rfl | h1xs
+    · have h2xs : d2 ∈ xs := by
+        rcases List.mem_cons.mp h2 with rfl | h2xs
+        · exact absurd rfl hne
+        · exact h2xs
+      apply foldl_scanStep_two_of_one
+      · unfold hasCellBit bandVecOr
+        rw [UInt32.toBitVec_or, BitVec.getLsbD_or]
+        exact Bool.or_eq_true_iff.mpr (Or.inr hc1)
+      · exact ⟨d2, h2xs, hc2⟩
+    · rcases List.mem_cons.mp h2 with rfl | h2xs
+      · apply foldl_scanStep_two_of_one
+        · unfold hasCellBit bandVecOr
+          rw [UInt32.toBitVec_or, BitVec.getLsbD_or]
+          exact Bool.or_eq_true_iff.mpr (Or.inr hc2)
+        · exact ⟨d1, h1xs, hc1⟩
+      · exact ih _ _ _ hnd_xs h1xs h2xs
+
+theorem hasContradiction_false_of_fits (solution : Grid) (state : State)
+    (hfits : SolutionFitsState solution state) :
+    hasContradiction state = false := by
+  unfold hasContradiction candidateCounts
+  simp only [vecNonZero, bne_eq_false_iff_eq]
+  let res := (List.finRange 9).foldl (fun acc d => scanStep acc (state.candidates d))
+    (zeroBandVec, zeroBandVec, zeroBandVec)
+  have hbandZero : ∀ b : Fin 3,
+      bandVecAnd allCellsMask (bandVecNot res.1) ⟨b.val, by omega⟩ = 0 := by
+    intro b
+    apply UInt32.eq_of_toBitVec_eq
+    apply BitVec.eq_of_getLsbD_eq
+    intro k hk
+    simp only [bandVecAnd, allCellsMask, bandVecNot, UInt32.toBitVec_and, BitVec.getLsbD_and,
+      UInt32.toBitVec_not, BitVec.getLsbD_not, UInt32.toBitVec_zero, BitVec.getLsbD_zero]
+    have hbLt : b.val < 3 := b.isLt
+    simp only [hbLt, ↓reduceIte]
+    rw [allBandCells_getLsbD_iff ⟨k, hk⟩]
+    by_cases hk27 : k < 27
+    · simp only [hk27, decide_true, Bool.true_and, decide_eq_true hk]
+      let cell : Fin 81 := ⟨b.val * 27 + k, by omega⟩
+      obtain ⟨hdigit, hcand⟩ := hfits cell
+      have hone : hasCellBit res.1 cell = true := by
+        dsimp [res]
+        rw [foldl_scanStep_one]
+        apply Bool.or_eq_true_iff.mpr; right
+        exact List.any_eq_true.mpr ⟨⟨(solution cell).toNat - 1, by omega⟩, List.mem_finRange _, hcand⟩
+      have hcb : cellBand cell = ⟨b.val, by omega⟩ := by
+        ext; dsimp [cellBand, cell]; omega
+      have hbp : cellBitPos cell = k := by
+        dsimp [cellBitPos, cell]; omega
+      unfold hasCellBit at hone
+      rw [hcb, hbp] at hone
+      simp [hone]
+    · simp [hk27]
+  change bandVecAnd allCellsMask (bandVecNot res.1) ⟨0, by omega⟩ |||
+    bandVecAnd allCellsMask (bandVecNot res.1) ⟨1, by omega⟩ |||
+    bandVecAnd allCellsMask (bandVecNot res.1) ⟨2, by omega⟩ = 0
+  rw [hbandZero ⟨0, by omega⟩, hbandZero ⟨1, by omega⟩, hbandZero ⟨2, by omega⟩]
+  rfl
+
+theorem scanNakedSingles_unique (solution : Grid) (state : State) (cell : Fin 81)
+    (d : Fin 9) (hfits : SolutionFitsState solution state)
+    (hnaked : hasCellBit (scanNakedSingles state) cell = true)
+    (hcand : hasCellBit (state.candidates d) cell = true) :
+    UInt8.ofNat (d.val + 1) = solution cell := by
+  obtain ⟨hdigit, hsolCand⟩ := hfits cell
+  let dSol : Fin 9 := ⟨(solution cell).toNat - 1, by omega⟩
+  have htwoFalse : hasCellBit (candidateCounts state.candidates).2.1 cell = false := by
+    unfold scanNakedSingles candidateCounts at hnaked
+    dsimp only at hnaked
+    unfold hasCellBit bandVecAnd bandVecNot at hnaked
+    simp only [UInt32.toBitVec_and, BitVec.getLsbD_and, UInt32.toBitVec_not, BitVec.getLsbD_not,
+      Bool.and_eq_true] at hnaked
+    simpa [hasCellBit, candidateCounts] using hnaked.1.1.2.2
+  have hdEq : d = dSol := by
+    exact Classical.byContradiction fun hne => by
+      have htwoTrue := foldl_scanStep_two_of_distinct (List.finRange 9) state.candidates
+        zeroBandVec zeroBandVec zeroBandVec cell (List.nodup_finRange 9)
+        (List.mem_finRange d) (List.mem_finRange dSol) hne hcand hsolCand
+      unfold candidateCounts at htwoFalse
+      rw [htwoTrue] at htwoFalse
+      cases htwoFalse
+  apply uint8_eq_of_toNat
+  rw [UInt8.toNat_ofNat']
+  have hval := congrArg Fin.val hdEq
+  dsimp [dSol] at hval
+  omega
+
 end Qedoku

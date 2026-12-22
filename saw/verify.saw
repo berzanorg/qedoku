@@ -116,3 +116,33 @@ let init_state_spec = do {
 
 llvm_verify bitcode "root.initState" [apply_clue_ov] false
     init_state_spec (w4_unint_z3 ["initStep"]);
+
+let has_contradiction_spec = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_readonly_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    llvm_execute_func [state_ptr];
+
+    llvm_return (llvm_term {{ [hasContradiction (candidates, assigned)] }});
+};
+
+has_contradiction_ov <- llvm_verify bitcode "kernels.hasContradiction" [] false
+    has_contradiction_spec (w4_unint_z3 []);
+
+let scan_mask_spec fn = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_readonly_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    llvm_execute_func [state_ptr];
+
+    llvm_return (llvm_term {{ fn (candidates, assigned) }});
+};
+
+scan_naked_singles_ov <- llvm_verify bitcode "kernels.scanNakedSingles" [] false
+    (scan_mask_spec {{ scanNakedSingles }}) (w4_unint_z3 []);
+scan_bivalue_ov <- llvm_verify bitcode "kernels.scanBivalue" [] false
+    (scan_mask_spec {{ scanBivalue }}) (w4_unint_z3 []);

@@ -15,6 +15,9 @@ pub const isValidColumn = kernels.isValidColumn;
 pub const isValidBox = kernels.isValidBox;
 pub const matchesPuzzleRow = kernels.matchesPuzzleRow;
 pub const assignCellMasked = kernels.assignCellMasked;
+pub const hasContradiction = kernels.hasContradiction;
+pub const scanNakedSingles = kernels.scanNakedSingles;
+pub const scanBivalue = kernels.scanBivalue;
 
 const cell_masks: [cell_count][4]u32 align(16) = blk: {
     var masks: [cell_count][4]u32 = undefined;

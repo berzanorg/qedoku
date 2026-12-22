@@ -129,12 +129,64 @@ pub fn assignCellMasked(
     return true;
 }
 
+/// Reports whether any of the 81 cells has zero remaining candidates.
+pub fn hasContradiction(state: *const State) callconv(.c) bool {
+    const candidates: *const [side_length]BandVec = @ptrCast(&state.candidates);
+
+    var one: BandVec = @splat(0);
+    inline for (0..side_length) |d| {
+        one |= candidates[d];
+    }
+
+    const empty = all_cells_mask & ~one;
+    return (empty[0] | empty[1] | empty[2]) != 0;
+}
+
+/// Returns the bitmask of unassigned cells with exactly one remaining candidate.
+pub fn scanNakedSingles(state: *const State) callconv(.c) BandVec {
+    const candidates: *const [side_length]BandVec = @ptrCast(&state.candidates);
+    const assigned: *const BandVec = @ptrCast(&state.assigned);
+
+    var one: BandVec = @splat(0);
+    var two: BandVec = @splat(0);
+    inline for (0..side_length) |d| {
+        const c = candidates[d];
+        two |= one & c;
+        one |= c;
+    }
+
+    const unassigned = ~assigned.* & all_cells_mask;
+    return one & ~two & unassigned;
+}
+
+/// Returns the bitmask of unassigned cells with exactly two remaining candidates.
+pub fn scanBivalue(state: *const State) callconv(.c) BandVec {
+    const candidates: *const [side_length]BandVec = @ptrCast(&state.candidates);
+    const assigned: *const BandVec = @ptrCast(&state.assigned);
+
+    var one: BandVec = @splat(0);
+    var two: BandVec = @splat(0);
+    var three: BandVec = @splat(0);
+    inline for (0..side_length) |d| {
+        const c = candidates[d];
+        three |= two & c;
+        two |= one & c;
+        one |= c;
+    }
+
+    const unassigned = ~assigned.* & all_cells_mask;
+    return two & ~three & unassigned;
+}
+
 comptime {
     @export(&isValidRow, .{ .name = "qedoku_is_valid_row" });
     @export(&isValidColumn, .{ .name = "qedoku_is_valid_column" });
     @export(&isValidBox, .{ .name = "qedoku_is_valid_box" });
     @export(&matchesPuzzleRow, .{ .name = "qedoku_matches_puzzle_row" });
     @export(&assignCellMasked, .{ .name = "qedoku_assign_cell_masked" });
+    @export(&hasContradiction, .{ .name = "qedoku_has_contradiction" });
+    @export(&scanNakedSingles, .{ .name = "qedoku_scan_naked_singles" });
+    @export(&scanBivalue, .{ .name = "qedoku_scan_bivalue" });
 }
 
 pub const test_valid_solution: Grid = .{
@@ -217,4 +269,33 @@ test "matchesPuzzleRow checks clues and bounds" {
     var mismatched_puzzle = empty_puzzle;
     mismatched_puzzle[0] = test_valid_solution[1];
     try std.testing.expect(!matchesPuzzleRow(&mismatched_puzzle, &test_valid_solution, 0));
+}
+
+test "candidate scans detect contradictions, naked singles, and bivalue cells" {
+    var state: State = .{
+        .candidates = @splat(@as([4]u32, all_cells_mask)),
+        .assigned = @splat(0),
+    };
+
+    try std.testing.expect(!hasContradiction(&state));
+    try std.testing.expectEqual(@as(BandVec, @splat(0)), scanNakedSingles(&state));
+    try std.testing.expectEqual(@as(BandVec, @splat(0)), scanBivalue(&state));
+
+    // Leave cell 0 with 1 candidate, cell 1 with 2 candidates, and cell 2 assigned with 1.
+    for (1..side_length) |d| {
+        state.candidates[d][0] &= ~@as(u32, 1 << 0);
+        state.candidates[d][0] &= ~@as(u32, 1 << 2);
+    }
+    for (2..side_length) |d| {
+        state.candidates[d][0] &= ~@as(u32, 1 << 1);
+    }
+    state.assigned[0] |= 1 << 2;
+
+    try std.testing.expect(!hasContradiction(&state));
+    try std.testing.expectEqual(@as(BandVec, .{ 1 << 0, 0, 0, 0 }), scanNakedSingles(&state));
+    try std.testing.expectEqual(@as(BandVec, .{ 1 << 1, 0, 0, 0 }), scanBivalue(&state));
+
+    // Clearing the last candidate of cell 0 triggers a contradiction.
+    state.candidates[0][0] &= ~@as(u32, 1 << 0);
+    try std.testing.expect(hasContradiction(&state));
 }

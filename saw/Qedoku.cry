@@ -127,3 +127,29 @@ initStep (ok, state) (cell, clue) =
 initState : Grid -> (Bit, State)
 initState puzzle =
     foldl initStep (True, initialState) [ (cell, puzzle @ cell) | cell <- [0..80] ]
+
+scanStep : (BandVec, BandVec, BandVec) -> BandVec -> (BandVec, BandVec, BandVec)
+scanStep (one, two, three) c =
+    (one || c, two || (one && c), three || (two && c))
+
+candidateCounts : [9]BandVec -> (BandVec, BandVec, BandVec)
+candidateCounts candidates =
+    foldl scanStep (zeroBandVec, zeroBandVec, zeroBandVec) candidates
+
+hasContradiction : State -> Bit
+hasContradiction (candidates, _) =
+    vecNonZero (allCellsMask && (~one))
+  where
+    (one, _, _) = candidateCounts candidates
+
+scanNakedSingles : State -> BandVec
+scanNakedSingles (candidates, assigned) =
+    one && (~two) && (~assigned) && allCellsMask
+  where
+    (one, two, _) = candidateCounts candidates
+
+scanBivalue : State -> BandVec
+scanBivalue (candidates, assigned) =
+    two && (~three) && (~assigned) && allCellsMask
+  where
+    (_, two, three) = candidateCounts candidates
