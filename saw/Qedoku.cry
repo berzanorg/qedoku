@@ -410,3 +410,13 @@ scanMinCandidates (candidates, assigned) =
 
 selectBranchCell : State -> [8]
 selectBranchCell state = findFirstCell (scanMinCandidates state)
+
+cellDigit : State -> [8] -> [8]
+cellDigit state cell =
+    if mask == 0 then 0 else ctz16 mask + 1
+  where
+    mask = cellCandidates state cell
+
+extractSolution : State -> Grid
+extractSolution state =
+    [ cellDigit state cell | cell <- [0..80] ]

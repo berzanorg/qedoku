@@ -323,3 +323,39 @@ select_branch_cell_ov <- llvm_verify bitcode "root.selectBranchCell"
     [scan_min_candidates_ov, find_first_cell_ov]
     false select_branch_cell_spec
     (w4_unint_z3 ["scanMinCandidates", "findFirstCell"]);
+
+let cell_digit_spec = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_readonly_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    cell <- llvm_fresh_var "cell" (llvm_int 8);
+
+    llvm_execute_func [state_ptr, llvm_term cell];
+
+    llvm_return (llvm_term {{ cellDigit (candidates, assigned) cell }});
+};
+
+cell_digit_ov <- llvm_verify bitcode "root.cellDigit"
+    [cell_candidates_ov]
+    false cell_digit_spec
+    (w4_unint_z3 ["cellCandidates"]);
+
+let extract_solution_spec = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_readonly_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    out_ptr <- llvm_alloc (llvm_array 81 (llvm_int 8));
+
+    llvm_execute_func [state_ptr, out_ptr];
+
+    llvm_points_to out_ptr (llvm_term {{ extractSolution (candidates, assigned) }});
+};
+
+extract_solution_ov <- llvm_verify bitcode "root.extractSolution"
+    [cell_digit_ov]
+    false extract_solution_spec
+    (w4_unint_z3 ["cellDigit"]);

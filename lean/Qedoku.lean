@@ -3655,4 +3655,643 @@ theorem selectBranchCell_eq_81_iff_allAssigned (state : State) :
       have ht := hall ⟨(selectBranchCell state).toNat, hlt⟩
       rw [ht] at hf; cases hf
 
+def cellDigit (state : State) (cell : UInt8) : UInt8 :=
+  let mask := cellCandidates state cell
+  if mask == 0 then 0 else ctz16 mask + 1
+
+def extractSolution (state : State) : Grid :=
+  fun cell => cellDigit state (UInt8.ofNat cell.val)
+
+def StateConsistent (state : State) : Prop :=
+  (∀ cell : Fin 81, hasCellBit state.assigned cell = true →
+    ∀ d1 d2 : Fin 9,
+      hasCellBit (state.candidates d1) cell = true →
+      hasCellBit (state.candidates d2) cell = true → d1 = d2) ∧
+  (∀ cell other : Fin 81, hasCellBit state.assigned cell = true →
+    isPeer cell other = true →
+    ∀ d : Fin 9,
+      hasCellBit (state.candidates d) cell = true →
+      hasCellBit (state.candidates d) other = false)
+
+def StateMatchesPuzzle (puzzle : Grid) (state : State) : Prop :=
+  ∀ cell : Fin 81, puzzle cell ≠ 0 →
+    ∀ d : Fin 9,
+      hasCellBit (state.candidates d) cell = true →
+      UInt8.ofNat (d.val + 1) = puzzle cell
+
+private theorem stateConsistent_of_cand_subset (prev next : State)
+    (hass : next.assigned = prev.assigned)
+    (hsub : ∀ (d : Fin 9) (c : Fin 81),
+      hasCellBit (next.candidates d) c = true → hasCellBit (prev.candidates d) c = true)
+    (hcons : StateConsistent prev) :
+    StateConsistent next := by
+  refine ⟨?_, ?_⟩
+  · intro cell hcell d1 d2 hd1 hd2
+    rw [hass] at hcell
+    exact hcons.1 cell hcell d1 d2 (hsub d1 cell hd1) (hsub d2 cell hd2)
+  · intro cell other hcell hpeer d hd
+    rw [hass] at hcell
+    have hprev := hcons.2 cell other hcell hpeer d (hsub d cell hd)
+    cases hn : hasCellBit (next.candidates d) other with
+    | false => rfl
+    | true =>
+      have hp := hsub d other hn
+      rw [hprev] at hp; cases hp
+
+private theorem stateMatchesPuzzle_of_cand_subset (puzzle : Grid) (prev next : State)
+    (hsub : ∀ (d : Fin 9) (c : Fin 81),
+      hasCellBit (next.candidates d) c = true → hasCellBit (prev.candidates d) c = true)
+    (hmatch : StateMatchesPuzzle puzzle prev) :
+    StateMatchesPuzzle puzzle next := by
+  intro cell hnz d hd
+  exact hmatch cell hnz d (hsub d cell hd)
+
+theorem initialState_consistent : StateConsistent initialState := by
+  refine ⟨?_, ?_⟩ <;> intro cell
+  · intro hass; unfold initialState zeroBandVec hasCellBit at hass; simp at hass
+  · intro _ hass; unfold initialState zeroBandVec hasCellBit at hass; simp at hass
+
+private theorem assignCell_cand_subset (state : State) (cell digit : UInt8) (d : Fin 9)
+    (c : Fin 81) (h : hasCellBit ((assignCell state cell digit).2.candidates d) c = true) :
+    hasCellBit (state.candidates d) c = true := by
+  unfold assignCell at h
+  split at h
+  · rename_i hcell
+    split at h
+    · rename_i hdigit
+      dsimp only at h
+      split at h
+      · rename_i hnz
+        dsimp only at h
+        by_cases hdeq : d = ⟨digit.toNat - 1, by omega⟩
+        · simp only [hdeq, ↓reduceIte] at h
+          unfold hasCellBit bandVecOr bandVecAnd bandVecNot at h
+          rw [UInt32.toBitVec_or, BitVec.getLsbD_or, Bool.or_eq_true] at h
+          rcases h with hleft | hmask
+          · rw [UInt32.toBitVec_and, BitVec.getLsbD_and, UInt32.toBitVec_and,
+              BitVec.getLsbD_and, Bool.and_eq_true, Bool.and_eq_true] at hleft
+            rw [hdeq]; exact hleft.1.1
+          · have hm : hasCellBit (cellMask ⟨cell.toNat, hcell⟩) c = true := hmask
+            rw [cellMask_hasCellBit, decide_eq_true_eq] at hm
+            subst hm
+            rw [hdeq]
+            exact hasCellBit_of_vecNonZero_and_cellMask _ _ hnz
+        · simp only [hdeq, ↓reduceIte] at h
+          unfold hasCellBit bandVecAnd at h
+          rw [UInt32.toBitVec_and, BitVec.getLsbD_and, Bool.and_eq_true] at h
+          exact h.1
+      · exact h
+    · exact h
+  · exact h
+
+theorem assignCell_consistent (state : State) (cell digit : UInt8)
+    (hcons : StateConsistent state) :
+    StateConsistent (assignCell state cell digit).2 := by
+  unfold assignCell
+  split
+  · rename_i hcell
+    split
+    · rename_i hdigit
+      dsimp only
+      split
+      · rename_i hnz
+        let cellFin : Fin 81 := ⟨cell.toNat, hcell⟩
+        let digitFin : Fin 9 := ⟨digit.toNat - 1, by omega⟩
+        dsimp only
+        have hsub : ∀ (d : Fin 9) (c : Fin 81),
+            hasCellBit (if d = digitFin then
+              bandVecOr (bandVecAnd (bandVecAnd (state.candidates d) (bandVecNot (cellMask cellFin)))
+                (peerClearMask cellFin)) (cellMask cellFin)
+            else bandVecAnd (state.candidates d) (bandVecNot (cellMask cellFin))) c = true →
+            hasCellBit (state.candidates d) c = true := by
+          intro d c hc
+          have h := assignCell_cand_subset state cell digit d c
+          unfold assignCell at h
+          simp only [dite_eq_left hcell, dite_eq_left hdigit, hnz, ↓reduceIte] at h
+          exact h hc
+        have hnotDigitAtCell : ∀ d : Fin 9, d ≠ digitFin →
+            hasCellBit (bandVecAnd (state.candidates d) (bandVecNot (cellMask cellFin))) cellFin = false := by
+          intro d _
+          unfold hasCellBit bandVecAnd bandVecNot
+          have hlt32 : cellBitPos cellFin < 32 := by unfold cellBitPos; omega
+          have hm : hasCellBit (cellMask cellFin) cellFin = true := by
+            rw [cellMask_hasCellBit]; simp
+          unfold hasCellBit at hm
+          simp [UInt32.toBitVec_and, BitVec.getLsbD_and, UInt32.toBitVec_not,
+            BitVec.getLsbD_not, decide_eq_true hlt32, hm]
+        refine ⟨?_, ?_⟩
+        · intro c hc d1 d2 hd1 hd2
+          by_cases hceq : c = cellFin
+          · subst hceq
+            have h1 : d1 = digitFin := by
+              by_cases h : d1 = digitFin
+              · exact h
+              · dsimp only [digitFin, cellFin] at h ⊢
+                simp only [h, ↓reduceIte] at hd1
+                rw [hnotDigitAtCell d1 h] at hd1; cases hd1
+            have h2 : d2 = digitFin := by
+              by_cases h : d2 = digitFin
+              · exact h
+              · dsimp only [digitFin, cellFin] at h ⊢
+                simp only [h, ↓reduceIte] at hd2
+                rw [hnotDigitAtCell d2 h] at hd2; cases hd2
+            rw [h1, h2]
+          · have hassPrev : hasCellBit state.assigned c = true := by
+              unfold hasCellBit bandVecOr at hc
+              rw [UInt32.toBitVec_or, BitVec.getLsbD_or, Bool.or_eq_true] at hc
+              rcases hc with hp | hm
+              · exact hp
+              · have hm' : hasCellBit (cellMask cellFin) c = true := hm
+                rw [cellMask_hasCellBit, decide_eq_true_eq] at hm'
+                exact absurd hm'.symm hceq
+            exact hcons.1 c hassPrev d1 d2 (hsub d1 c hd1) (hsub d2 c hd2)
+        · intro c other hc hpeer d hd
+          by_cases hceq : c = cellFin
+          · subst hceq
+            have hdEq : d = digitFin := by
+              by_cases h : d = digitFin
+              · exact h
+              · dsimp only [digitFin, cellFin] at h ⊢
+                simp only [h, ↓reduceIte] at hd
+                rw [hnotDigitAtCell d h] at hd; cases hd
+            subst hdEq
+            dsimp only [digitFin, cellFin] at hpeer ⊢
+            simp only [↓reduceIte]
+            have hne : cellFin ≠ other := by
+              unfold isPeer at hpeer
+              simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hpeer
+              exact hpeer.1
+            have hm : hasCellBit (cellMask cellFin) other = false := by
+              rw [cellMask_hasCellBit]; simp [hne]
+            have hp : hasCellBit (peerClearMask cellFin) other = false := by
+              rw [peerClearMask_hasCellBit, hpeer]; rfl
+            unfold hasCellBit at hm hp
+            dsimp only [cellFin] at hm hp
+            unfold hasCellBit bandVecOr bandVecAnd
+            simp [UInt32.toBitVec_or, BitVec.getLsbD_or, UInt32.toBitVec_and,
+              BitVec.getLsbD_and, hm, hp]
+          · have hassPrev : hasCellBit state.assigned c = true := by
+              unfold hasCellBit bandVecOr at hc
+              rw [UInt32.toBitVec_or, BitVec.getLsbD_or, Bool.or_eq_true] at hc
+              rcases hc with hp | hm
+              · exact hp
+              · have hm' : hasCellBit (cellMask cellFin) c = true := hm
+                rw [cellMask_hasCellBit, decide_eq_true_eq] at hm'
+                exact absurd hm'.symm hceq
+            have hprev := hcons.2 c other hassPrev hpeer d (hsub d c hd)
+            cases hn : hasCellBit _ other with
+            | false => rfl
+            | true =>
+              have hp := hsub d other hn
+              rw [hprev] at hp; cases hp
+      · exact hcons
+    · exact hcons
+  · exact hcons
+
+theorem assignCell_matchesPuzzle (puzzle : Grid) (state : State) (cell digit : UInt8)
+    (hmatch : StateMatchesPuzzle puzzle state) :
+    StateMatchesPuzzle puzzle (assignCell state cell digit).2 :=
+  stateMatchesPuzzle_of_cand_subset puzzle state _ (assignCell_cand_subset state cell digit) hmatch
+
+theorem initState_consistent (puzzle : Grid) (hok : (initState puzzle).1 = true) :
+    StateConsistent (initState puzzle).2 ∧ StateMatchesPuzzle puzzle (initState puzzle).2 := by
+  unfold initState at hok ⊢
+  suffices h : ∀ (cells : List (Fin 81)) (acc : Bool × State),
+      acc.1 = true →
+      StateConsistent acc.2 →
+      (∀ c : Fin 81, c ∉ cells → puzzle c ≠ 0 → ∀ d : Fin 9,
+        hasCellBit (acc.2.candidates d) c = true → UInt8.ofNat (d.val + 1) = puzzle c) →
+      let res := cells.foldl (fun a cell => initStep a cell (puzzle cell)) acc
+      res.1 = true →
+      StateConsistent res.2 ∧
+      (∀ c : Fin 81, puzzle c ≠ 0 → ∀ d : Fin 9,
+        hasCellBit (res.2.candidates d) c = true → UInt8.ofNat (d.val + 1) = puzzle c) by
+    exact h (List.finRange 81) (true, initialState) rfl initialState_consistent
+      (fun c hnot => absurd (List.mem_finRange c) hnot) hok
+  intro cells
+  induction cells with
+  | nil =>
+    intro acc _ hcons hmatch
+    dsimp only
+    intro _
+    exact ⟨hcons, fun c hnz d hd => hmatch c (by simp) hnz d hd⟩
+  | cons cell rest ih =>
+    intro acc hacc hcons hmatch
+    dsimp only
+    intro hres
+    rw [List.foldl_cons] at hres ⊢
+    by_cases hclue : puzzle cell == 0
+    · have hstep : initStep acc cell (puzzle cell) = acc := by
+        unfold initStep; simp [hacc, hclue]
+      rw [hstep] at hres ⊢
+      have hzero : puzzle cell = 0 := by simpa using hclue
+      apply ih acc hacc hcons _ hres
+      intro c hnot hnz d hd
+      have hne : c ≠ cell := by intro heq; subst heq; exact hnz hzero
+      exact hmatch c (by simp [hne, hnot]) hnz d hd
+    · have hstep : initStep acc cell (puzzle cell) =
+          assignCell acc.2 (UInt8.ofNat cell.val) (puzzle cell) := by
+        unfold initStep; simp [hacc, hclue]
+      rw [hstep] at hres ⊢
+      have hnextOk : (assignCell acc.2 (UInt8.ofNat cell.val) (puzzle cell)).1 = true := by
+        cases ha : (assignCell acc.2 (UInt8.ofNat cell.val) (puzzle cell)).1 with
+        | true => rfl
+        | false =>
+          exfalso
+          have hfalse : ∀ (xs : List (Fin 81)) (a : Bool × State),
+              a.1 = false → (xs.foldl (fun a c => initStep a c (puzzle c)) a).1 = false := by
+            intro xs
+            induction xs with
+            | nil => intro a hf; exact hf
+            | cons x xs' ih' =>
+              intro a hf; rw [List.foldl_cons]; apply ih'; unfold initStep; simp [hf]
+          have := hfalse rest _ ha
+          rw [hres] at this; cases this
+      have hnextCons := assignCell_consistent acc.2 (UInt8.ofNat cell.val) (puzzle cell) hcons
+      apply ih _ hnextOk hnextCons _ hres
+      intro c hnot hnz d hd
+      by_cases hceq : c = cell
+      · subst hceq
+        unfold assignCell at hnextOk hd
+        have hcellNat : (UInt8.ofNat c.val).toNat = c.val := by rw [UInt8.toNat_ofNat']; omega
+        have hcellLt : (UInt8.ofNat c.val).toNat < 81 := by omega
+        have hcellEq : (⟨(UInt8.ofNat c.val).toNat, hcellLt⟩ : Fin 81) = c := by
+          ext; exact hcellNat
+        simp only [dite_eq_left hcellLt] at hnextOk hd
+        split at hnextOk
+        · rename_i hdigit
+          simp only [dite_eq_left hdigit] at hd
+          rw [hcellEq] at hnextOk hd
+          split at hnextOk
+          · rename_i hnz'
+            simp only [hnz', ↓reduceIte] at hd
+            by_cases hdeq : d = ⟨(puzzle c).toNat - 1, by omega⟩
+            · apply uint8_eq_of_toNat
+              rw [UInt8.toNat_ofNat', hdeq]; dsimp only; omega
+            · simp only [hdeq, ↓reduceIte] at hd
+              unfold hasCellBit bandVecAnd bandVecNot at hd
+              have hlt32 : cellBitPos c < 32 := by unfold cellBitPos; omega
+              have hm : hasCellBit (cellMask c) c = true := by
+                rw [cellMask_hasCellBit]; simp
+              unfold hasCellBit at hm
+              simp [UInt32.toBitVec_and, BitVec.getLsbD_and, UInt32.toBitVec_not,
+                BitVec.getLsbD_not, decide_eq_true hlt32, hm] at hd
+          · cases hnextOk
+        · cases hnextOk
+      · have hprev := assignCell_cand_subset acc.2 (UInt8.ofNat cell.val) (puzzle cell) d c hd
+        exact hmatch c (by simp [hceq, hnot]) hnz d hprev
+
+theorem stepNakedSingle_consistent (puzzle : Grid) (state : State)
+    (hcons : StateConsistent state) (hmatch : StateMatchesPuzzle puzzle state) :
+    StateConsistent (stepNakedSingle state).2 ∧ StateMatchesPuzzle puzzle (stepNakedSingle state).2 := by
+  unfold stepNakedSingle
+  split
+  · exact ⟨hcons, hmatch⟩
+  · dsimp only
+    split
+    · exact ⟨hcons, hmatch⟩
+    · split
+      · exact ⟨hcons, hmatch⟩
+      · rcases h : assignCell state _ _ with ⟨ok, nextState⟩
+        have ha : StateConsistent nextState ∧ StateMatchesPuzzle puzzle nextState := by
+          have hc := assignCell_consistent state (findFirstCell (scanNakedSingles state))
+            (ctz16 (cellCandidates state (findFirstCell (scanNakedSingles state))) + 1) hcons
+          have hm := assignCell_matchesPuzzle puzzle state (findFirstCell (scanNakedSingles state))
+            (ctz16 (cellCandidates state (findFirstCell (scanNakedSingles state))) + 1) hmatch
+          rw [h] at hc hm
+          exact ⟨hc, hm⟩
+        cases ok <;> exact ha
+
+private theorem tryHiddenSingleDigit_consistent (puzzle : Grid) (acc : StepStatus × State)
+    (digit : UInt8) (hcons : StateConsistent acc.2) (hmatch : StateMatchesPuzzle puzzle acc.2) :
+    StateConsistent (tryHiddenSingleDigit acc digit).2 ∧
+    StateMatchesPuzzle puzzle (tryHiddenSingleDigit acc digit).2 := by
+  unfold tryHiddenSingleDigit
+  split
+  · exact ⟨hcons, hmatch⟩
+  · split
+    · dsimp only
+      split
+      · exact ⟨hcons, hmatch⟩
+      · rcases h : assignCell acc.2 _ digit with ⟨ok, nextState⟩
+        have ha : StateConsistent nextState ∧ StateMatchesPuzzle puzzle nextState := by
+          have hc := assignCell_consistent acc.2
+            (findFirstCell (scanHiddenSinglesForDigit (acc.2.candidates ⟨digit.toNat - 1, by omega⟩) acc.2.assigned))
+            digit hcons
+          have hm := assignCell_matchesPuzzle puzzle acc.2
+            (findFirstCell (scanHiddenSinglesForDigit (acc.2.candidates ⟨digit.toNat - 1, by omega⟩) acc.2.assigned))
+            digit hmatch
+          rw [h] at hc hm
+          exact ⟨hc, hm⟩
+        cases ok <;> exact ha
+    · exact ⟨hcons, hmatch⟩
+
+theorem stepHiddenSingle_consistent (puzzle : Grid) (state : State)
+    (hcons : StateConsistent state) (hmatch : StateMatchesPuzzle puzzle state) :
+    StateConsistent (stepHiddenSingle state).2 ∧ StateMatchesPuzzle puzzle (stepHiddenSingle state).2 := by
+  unfold stepHiddenSingle
+  split
+  · exact ⟨hcons, hmatch⟩
+  · suffices h : ∀ (ds : List (Fin 9)) (acc : StepStatus × State),
+        StateConsistent acc.2 → StateMatchesPuzzle puzzle acc.2 →
+        let res := ds.foldl (fun a d => tryHiddenSingleDigit a (UInt8.ofNat (d.val + 1))) acc
+        StateConsistent res.2 ∧ StateMatchesPuzzle puzzle res.2 by
+      exact h (List.finRange 9) (.done, state) hcons hmatch
+    intro ds
+    induction ds with
+    | nil => intro acc hc hm; exact ⟨hc, hm⟩
+    | cons d rest ih =>
+      intro acc hc hm
+      rw [List.foldl_cons]
+      have h1 := tryHiddenSingleDigit_consistent puzzle acc (UInt8.ofNat (d.val + 1)) hc hm
+      exact ih _ h1.1 h1.2
+
+private theorem applyBoxLineDigit_consistent (puzzle : Grid) (acc : Bool × State) (digit : UInt8)
+    (hcons : StateConsistent acc.2) (hmatch : StateMatchesPuzzle puzzle acc.2) :
+    StateConsistent (applyBoxLineDigit acc digit).2 ∧
+    StateMatchesPuzzle puzzle (applyBoxLineDigit acc digit).2 := by
+  unfold applyBoxLineDigit
+  split
+  · rename_i hdigit
+    dsimp only
+    have hsub : ∀ (d : Fin 9) (c : Fin 81),
+        hasCellBit (if d = ⟨digit.toNat - 1, by omega⟩ then
+          reduceBoxLineForDigit (acc.2.candidates ⟨digit.toNat - 1, by omega⟩)
+        else acc.2.candidates d) c = true →
+        hasCellBit (acc.2.candidates d) c = true := by
+      intro d c hc
+      by_cases hdeq : d = ⟨digit.toNat - 1, by omega⟩
+      · simp only [hdeq, ↓reduceIte] at hc
+        rw [hdeq]
+        exact reduceBoxLineForDigit_subset _ c hc
+      · simp only [hdeq, ↓reduceIte] at hc
+        exact hc
+    exact ⟨stateConsistent_of_cand_subset acc.2 _ rfl hsub hcons,
+      stateMatchesPuzzle_of_cand_subset puzzle acc.2 _ hsub hmatch⟩
+  · exact ⟨hcons, hmatch⟩
+
+theorem stepBoxLine_consistent (puzzle : Grid) (state : State)
+    (hcons : StateConsistent state) (hmatch : StateMatchesPuzzle puzzle state) :
+    StateConsistent (stepBoxLine state).2 ∧ StateMatchesPuzzle puzzle (stepBoxLine state).2 := by
+  unfold stepBoxLine
+  split
+  · exact ⟨hcons, hmatch⟩
+  · suffices h : ∀ (ds : List (Fin 9)) (acc : Bool × State),
+        StateConsistent acc.2 → StateMatchesPuzzle puzzle acc.2 →
+        let res := ds.foldl (fun a d => applyBoxLineDigit a (UInt8.ofNat (d.val + 1))) acc
+        StateConsistent res.2 ∧ StateMatchesPuzzle puzzle res.2 by
+      have hfold := h (List.finRange 9) (false, state) hcons hmatch
+      dsimp only at hfold ⊢
+      split
+      · exact hfold
+      · split
+        · exact hfold
+        · exact hfold
+    intro ds
+    induction ds with
+    | nil => intro acc hc hm; exact ⟨hc, hm⟩
+    | cons d rest ih =>
+      intro acc hc hm
+      rw [List.foldl_cons]
+      have h1 := applyBoxLineDigit_consistent puzzle acc (UInt8.ofNat (d.val + 1)) hc hm
+      exact ih _ h1.1 h1.2
+
+theorem stepPropagate_consistent (puzzle : Grid) (state : State)
+    (hcons : StateConsistent state) (hmatch : StateMatchesPuzzle puzzle state) :
+    StateConsistent (stepPropagate state).2 ∧ StateMatchesPuzzle puzzle (stepPropagate state).2 := by
+  unfold stepPropagate
+  have hn := stepNakedSingle_consistent puzzle state hcons hmatch
+  rcases hns : stepNakedSingle state with ⟨ns, nst⟩
+  rw [hns] at hn
+  dsimp only at hn ⊢
+  cases ns with
+  | progress => exact hn
+  | contradiction => exact hn
+  | done =>
+    simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+    have hh := stepHiddenSingle_consistent puzzle nst hn.1 hn.2
+    rcases hhs : stepHiddenSingle nst with ⟨hs, hst⟩
+    rw [hhs] at hh
+    dsimp only at hh ⊢
+    cases hs with
+    | progress => exact hh
+    | contradiction => exact hh
+    | done =>
+      simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+      exact stepBoxLine_consistent puzzle hst hh.1 hh.2
+
+private theorem propagateFuel_consistent (puzzle : Grid) :
+    ∀ (fuel : Nat) (state : State),
+      StateConsistent state → StateMatchesPuzzle puzzle state →
+      StateConsistent (propagateFuel fuel state).2 ∧
+      StateMatchesPuzzle puzzle (propagateFuel fuel state).2
+  | 0, _, hcons, hmatch => ⟨hcons, hmatch⟩
+  | fuel + 1, state, hcons, hmatch => by
+    unfold propagateFuel
+    have hstep := stepPropagate_consistent puzzle state hcons hmatch
+    rcases h : stepPropagate state with ⟨st, nextState⟩
+    rw [h] at hstep
+    cases st with
+    | progress => exact propagateFuel_consistent puzzle fuel nextState hstep.1 hstep.2
+    | done => exact hstep
+    | contradiction => exact hstep
+
+theorem propagate_consistent (puzzle : Grid) (state : State)
+    (hcons : StateConsistent state) (hmatch : StateMatchesPuzzle puzzle state) :
+    StateConsistent (propagate state).2 ∧ StateMatchesPuzzle puzzle (propagate state).2 :=
+  propagateFuel_consistent puzzle (progressMeasure state + 1) state hcons hmatch
+
+private theorem exists_cand_of_no_contradiction (state : State)
+    (hno : hasContradiction state = false) (cell : Fin 81) :
+    ∃ d : Fin 9, hasCellBit (state.candidates d) cell = true := by
+  unfold hasContradiction candidateCounts at hno
+  simp only [vecNonZero, bne_eq_false_iff_eq] at hno
+  let res := (List.finRange 9).foldl (fun acc d => scanStep acc (state.candidates d))
+    (zeroBandVec, zeroBandVec, zeroBandVec)
+  have hbitZero : (bandVecAnd allCellsMask (bandVecNot res.1) ⟨0, by omega⟩ |||
+      bandVecAnd allCellsMask (bandVecNot res.1) ⟨1, by omega⟩ |||
+      bandVecAnd allCellsMask (bandVecNot res.1) ⟨2, by omega⟩).toBitVec.getLsbD
+      (cellBitPos cell) = false := by
+    rw [hno]; simp
+  simp only [UInt32.toBitVec_or, BitVec.getLsbD_or, Bool.or_eq_false_iff] at hbitZero
+  have hcbFalse : hasCellBit (bandVecAnd allCellsMask (bandVecNot res.1)) cell = false := by
+    unfold hasCellBit cellBand
+    have hdiv : cell.val / 27 = 0 ∨ cell.val / 27 = 1 ∨ cell.val / 27 = 2 := by omega
+    rcases hdiv with h0 | h1 | h2
+    · have : (⟨cell.val / 27, by omega⟩ : Fin 4) = ⟨0, by omega⟩ := by ext; exact h0
+      rw [this]; exact hbitZero.1.1
+    · have : (⟨cell.val / 27, by omega⟩ : Fin 4) = ⟨1, by omega⟩ := by ext; exact h1
+      rw [this]; exact hbitZero.1.2
+    · have : (⟨cell.val / 27, by omega⟩ : Fin 4) = ⟨2, by omega⟩ := by ext; exact h2
+      rw [this]; exact hbitZero.2
+  have hone : hasCellBit res.1 cell = true := by
+    unfold hasCellBit bandVecAnd allCellsMask bandVecNot at hcbFalse
+    have hlt3 : (cellBand cell).val < 3 := by dsimp [cellBand]; omega
+    have hlt27 : cellBitPos cell < 27 := by unfold cellBitPos; omega
+    have hlt32 : cellBitPos cell < 32 := by omega
+    simp only [UInt32.toBitVec_and, BitVec.getLsbD_and, UInt32.toBitVec_not, BitVec.getLsbD_not,
+      hlt3, ↓reduceIte, allBandCells_getLsbD ⟨cellBitPos cell, hlt27⟩, decide_eq_true hlt32,
+      Bool.true_and, Bool.not_eq_false'] at hcbFalse
+    exact hcbFalse
+  dsimp [res] at hone
+  rw [foldl_scanStep_one] at hone
+  have hzero : hasCellBit zeroBandVec cell = false := by unfold hasCellBit zeroBandVec; simp
+  rw [hzero, Bool.false_or, List.any_eq_true] at hone
+  obtain ⟨d, _, hd⟩ := hone
+  exact ⟨d, hd⟩
+
+private theorem cellDigit_of_unique_cand (state : State) (cell : Fin 81) (d : Fin 9)
+    (hcand : hasCellBit (state.candidates d) cell = true)
+    (huniq : ∀ d' : Fin 9, hasCellBit (state.candidates d') cell = true → d' = d) :
+    cellDigit state (UInt8.ofNat cell.val) = UInt8.ofNat (d.val + 1) := by
+  unfold cellDigit
+  have hmaskNe : cellCandidates state (UInt8.ofNat cell.val) ≠ 0 := by
+    intro hzero
+    have hbit := cellCandidates_hasBit state cell ⟨d.val, by omega⟩
+    rw [hzero] at hbit
+    have hdLt : d.val < 9 := d.isLt
+    simp only [hasBit, UInt16.toBitVec_zero, BitVec.getLsbD_zero, dite_eq_left hdLt] at hbit
+    rw [hcand] at hbit; cases hbit
+  have hmaskF : (cellCandidates state (UInt8.ofNat cell.val) == 0) = false := by simp [hmaskNe]
+  simp only [hmaskF, Bool.false_eq_true, ↓reduceIte]
+  have hctz := ctz16_spec (cellCandidates state (UInt8.ofNat cell.val)) hmaskNe
+  have hbitCtz := cellCandidates_hasBit state cell
+    ⟨(ctz16 (cellCandidates state (UInt8.ofNat cell.val))).toNat, hctz.1⟩
+  have htrue : hasBit (cellCandidates state (UInt8.ofNat cell.val))
+      (ctz16 (cellCandidates state (UInt8.ofNat cell.val))).toNat = true := hctz.2
+  rw [hbitCtz] at htrue
+  have hlt9 : (ctz16 (cellCandidates state (UInt8.ofNat cell.val))).toNat < 9 := by
+    by_cases h9 : (ctz16 (cellCandidates state (UInt8.ofNat cell.val))).toNat < 9
+    · exact h9
+    · simp only [dite_eq_right h9] at htrue; cases htrue
+  simp only [dite_eq_left hlt9] at htrue
+  have hdEq : (⟨(ctz16 (cellCandidates state (UInt8.ofNat cell.val))).toNat, hlt9⟩ : Fin 9) = d :=
+    huniq _ htrue
+  apply uint8_eq_of_toNat
+  have hval := congrArg Fin.val hdEq
+  dsimp only at hval
+  rw [UInt8.toNat_add, UInt8.toNat_ofNat']
+  change ((ctz16 (cellCandidates state (UInt8.ofNat cell.val))).toNat + 1) % 256 = (d.val + 1) % 256
+  rw [hval]
+
+private theorem unit_surjective_of_injective (f : Fin 9 → Fin 9)
+    (hinj : ∀ i j : Fin 9, f i = f j → i = j) :
+    ∀ d : Fin 9, ∃ i : Fin 9, f i = d := by
+  intro d
+  exact Classical.byContradiction fun hnone => by
+    let rest := (List.finRange 9).erase d
+    have hrest_len : rest.length = 8 := by
+      rw [List.length_erase_of_mem (List.mem_finRange d), List.length_finRange]
+    have hnd : ((List.finRange 9).map f).Nodup :=
+      List.Pairwise.map f (fun _ _ hne heq => hne (hinj _ _ heq)) (List.nodup_finRange 9)
+    have hsub : ∀ x ∈ (List.finRange 9).map f, x ∈ rest := by
+      intro x hx
+      obtain ⟨i, _, rfl⟩ := List.mem_map.mp hx
+      have hne : f i ≠ d := fun heq => hnone ⟨i, heq⟩
+      exact (List.mem_erase_of_ne hne).mpr (List.mem_finRange (f i))
+    have hle := nodup_length_le_of_subset ((List.finRange 9).map f) rest hnd hsub
+    simp [hrest_len] at hle
+
+private theorem rowIndex_isPeer (u i j : Fin 9) (hne : i ≠ j) :
+    isPeer (rowIndex u i) (rowIndex u j) = true := by
+  revert u i j hne; decide
+
+private theorem columnIndex_isPeer (u i j : Fin 9) (hne : i ≠ j) :
+    isPeer (columnIndex u i) (columnIndex u j) = true := by
+  revert u i j hne; decide
+
+private theorem boxIndex_isPeer (u i j : Fin 9) (hne : i ≠ j) :
+    isPeer (boxIndex u i) (boxIndex u j) = true := by
+  revert u i j hne; decide
+
+private theorem validUnit_of_peers_ne (sol : Grid) (unitIndex : Fin 9 → Fin 9 → Fin 81)
+    (hpeer : ∀ u i j : Fin 9, i ≠ j → isPeer (unitIndex u i) (unitIndex u j) = true)
+    (hdigit : ∀ c : Fin 81, ValidDigit (sol c))
+    (hne : ∀ a b : Fin 81, isPeer a b = true → sol a ≠ sol b)
+    (u : Fin 9) :
+    ValidUnit sol unitIndex (UInt8.ofNat u.val) := by
+  have hu : (UInt8.ofNat u.val).toNat < 9 := by rw [UInt8.toNat_ofNat']; omega
+  have huEq : (⟨(UInt8.ofNat u.val).toNat, hu⟩ : Fin 9) = u := by
+    ext; dsimp only; rw [UInt8.toNat_ofNat']; omega
+  refine ⟨hu, ?_, ?_⟩
+  · intro i; rw [huEq]; exact hdigit (unitIndex u i)
+  · intro d; rw [huEq]
+    let f : Fin 9 → Fin 9 := fun i => ⟨(sol (unitIndex u i)).toNat - 1, by
+      have h1 : 1 ≤ (sol (unitIndex u i)).toNat := (hdigit (unitIndex u i)).1
+      have h9 : (sol (unitIndex u i)).toNat ≤ 9 := (hdigit (unitIndex u i)).2
+      omega⟩
+    have hinj : ∀ i j : Fin 9, f i = f j → i = j := by
+      intro i j hfeq
+      exact Classical.byContradiction fun hij => by
+        have heq : sol (unitIndex u i) = sol (unitIndex u j) := by
+          apply uint8_eq_of_toNat
+          have h1i : 1 ≤ (sol (unitIndex u i)).toNat := (hdigit (unitIndex u i)).1
+          have h1j : 1 ≤ (sol (unitIndex u j)).toNat := (hdigit (unitIndex u j)).1
+          have hfv := congrArg Fin.val hfeq
+          dsimp [f] at hfv
+          omega
+        exact hne _ _ (hpeer u i j hij) heq
+    obtain ⟨i, hi⟩ := unit_surjective_of_injective f hinj d
+    refine ⟨i, uint8_eq_of_toNat ?_⟩
+    have h1i : 1 ≤ (sol (unitIndex u i)).toNat := (hdigit (unitIndex u i)).1
+    have hfv := congrArg Fin.val hi
+    dsimp [f] at hfv
+    rw [UInt8.toNat_ofNat']; omega
+
+theorem extractSolution_valid (puzzle : Grid) (state : State)
+    (hcons : StateConsistent state) (hmatch : StateMatchesPuzzle puzzle state)
+    (hall : AllAssigned state) (hno : hasContradiction state = false) :
+    ValidSolution puzzle (extractSolution state) := by
+  have hcell : ∀ c : Fin 81, ∃ d : Fin 9,
+      hasCellBit (state.candidates d) c = true ∧
+      extractSolution state c = UInt8.ofNat (d.val + 1) := by
+    intro c
+    obtain ⟨d, hd⟩ := exists_cand_of_no_contradiction state hno c
+    refine ⟨d, hd, ?_⟩
+    exact cellDigit_of_unique_cand state c d hd (fun d' hd' => hcons.1 c (hall c) d' d hd' hd)
+  have hdigit : ∀ c : Fin 81, ValidDigit (extractSolution state c) := by
+    intro c
+    obtain ⟨d, _, heq⟩ := hcell c
+    rw [heq]
+    refine ⟨?_, ?_⟩
+    · change 1 ≤ (UInt8.ofNat (d.val + 1)).toNat; rw [UInt8.toNat_ofNat']; omega
+    · change (UInt8.ofNat (d.val + 1)).toNat ≤ 9; rw [UInt8.toNat_ofNat']; omega
+  have hpeers : ∀ a b : Fin 81, isPeer a b = true →
+      extractSolution state a ≠ extractSolution state b := by
+    intro a b hpeer heq
+    obtain ⟨da, hda, haEq⟩ := hcell a
+    obtain ⟨db, hdb, hbEq⟩ := hcell b
+    have hnot : hasCellBit (state.candidates da) b = false := hcons.2 a b (hall a) hpeer da hda
+    have hdEq : da = db := by
+      ext
+      have htoNat : (UInt8.ofNat (da.val + 1)).toNat = (UInt8.ofNat (db.val + 1)).toNat := by
+        rw [← haEq, ← hbEq, heq]
+      rw [UInt8.toNat_ofNat', UInt8.toNat_ofNat'] at htoNat
+      omega
+    rw [hdEq, hdb] at hnot; cases hnot
+  refine ⟨validUnit_of_peers_ne _ rowIndex rowIndex_isPeer hdigit hpeers,
+    validUnit_of_peers_ne _ columnIndex columnIndex_isPeer hdigit hpeers,
+    validUnit_of_peers_ne _ boxIndex boxIndex_isPeer hdigit hpeers, ?_⟩
+  intro c
+  by_cases h0 : puzzle c = 0
+  · exact Or.inl h0
+  · right
+    obtain ⟨d, hd, heq⟩ := hcell c
+    rw [heq]
+    exact hmatch c h0 d hd
+
+theorem extractSolution_eq_of_fits (solution : Grid) (state : State)
+    (hcons : StateConsistent state) (hall : AllAssigned state)
+    (hfits : SolutionFitsState solution state) :
+    extractSolution state = solution := by
+  funext cell
+  obtain ⟨hdigit, hcand⟩ := hfits cell
+  let d : Fin 9 := ⟨(solution cell).toNat - 1, by omega⟩
+  have heq := cellDigit_of_unique_cand state cell d hcand
+    (fun d' hd' => hcons.1 cell (hall cell) d' d hd' hcand)
+  change cellDigit state (UInt8.ofNat cell.val) = solution cell
+  rw [heq]
+  apply uint8_eq_of_toNat
+  rw [UInt8.toNat_ofNat']; dsimp [d]; omega
+
 end Qedoku

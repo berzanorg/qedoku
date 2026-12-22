@@ -210,6 +210,20 @@ pub fn selectBranchCell(state: *const State) callconv(.c) u8 {
     return findFirstCell(scanMinCandidates(state));
 }
 
+/// Returns the lowest candidate digit (1 through 9) at `cell`, or `0` if none remain.
+pub fn cellDigit(state: *const State, cell: u8) callconv(.c) u8 {
+    const mask = cellCandidates(state, cell);
+    if (mask == 0) return 0;
+    return @as(u8, @intCast(@ctz(mask))) + 1;
+}
+
+/// Extracts each cell's lowest candidate digit (1 through 9, or `0` if empty) into `out`.
+pub fn extractSolution(state: *const State, out: *Grid) callconv(.c) void {
+    for (0..cell_count) |cell| {
+        out[cell] = cellDigit(state, @intCast(cell));
+    }
+}
+
 /// Reports whether `solution` is a complete valid Sudoku grid matching every clue in `puzzle`.
 pub fn isValidSolution(puzzle: *const Grid, solution: *const Grid) callconv(.c) bool {
     for (0..side_length) |unit| {
@@ -235,6 +249,8 @@ comptime {
     @export(&stepPropagate, .{ .name = "qedoku_step_propagate" });
     @export(&propagate, .{ .name = "qedoku_propagate" });
     @export(&selectBranchCell, .{ .name = "qedoku_select_branch_cell" });
+    @export(&cellDigit, .{ .name = "qedoku_cell_digit" });
+    @export(&extractSolution, .{ .name = "qedoku_extract_solution" });
 }
 
 test "isValidSolution accepts valid solutions and rejects invalid ones" {
@@ -380,6 +396,25 @@ test "selectBranchCell chooses the minimum candidate unassigned cell or cell_cou
 
     state.assigned = all_cells_mask;
     try std.testing.expectEqual(@as(u8, cell_count), selectBranchCell(&state));
+}
+
+test "cellDigit and extractSolution recover solved grids and report empty cells" {
+    var state: State = undefined;
+    try std.testing.expect(initState(&kernels.test_valid_solution, &state));
+
+    var extracted: Grid = undefined;
+    extractSolution(&state, &extracted);
+    try std.testing.expectEqual(kernels.test_valid_solution, extracted);
+    try std.testing.expect(isValidSolution(&kernels.test_valid_solution, &extracted));
+    try std.testing.expectEqual(@as(u8, 0), cellDigit(&state, cell_count));
+
+    // Clearing all candidates of cell 0 yields 0 for that cell.
+    for (0..side_length) |d| {
+        state.candidates[d][0] &= ~@as(u32, 1);
+    }
+    try std.testing.expectEqual(@as(u8, 0), cellDigit(&state, 0));
+    extractSolution(&state, &extracted);
+    try std.testing.expectEqual(@as(u8, 0), extracted[0]);
 }
 
 test {
