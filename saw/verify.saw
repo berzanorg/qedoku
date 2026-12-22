@@ -2,16 +2,21 @@ import "Qedoku.cry";
 
 bitcode <- llvm_load_module "../zig-out/bitcode/qedoku.bc";
 
-let is_valid_row_spec = do {
+let unit_validator_spec index_name predicate = do {
     solution <- llvm_fresh_var "solution" (llvm_array 81 (llvm_int 8));
     solution_ptr <- llvm_alloc_readonly (llvm_array 81 (llvm_int 8));
     llvm_points_to solution_ptr (llvm_term solution);
 
-    row <- llvm_fresh_var "row" (llvm_int 8);
+    index <- llvm_fresh_var index_name (llvm_int 8);
 
-    llvm_execute_func [solution_ptr, llvm_term row];
+    llvm_execute_func [solution_ptr, llvm_term index];
 
-    llvm_return (llvm_term {{ [isValidRow solution row] }});
+    llvm_return (llvm_term {{ [predicate solution index] }});
 };
 
-llvm_verify bitcode "root.isValidRow" [] false is_valid_row_spec (w4_unint_z3 []);
+llvm_verify bitcode "root.isValidRow" [] false
+    (unit_validator_spec "row" {{ isValidRow }}) (w4_unint_z3 []);
+llvm_verify bitcode "root.isValidColumn" [] false
+    (unit_validator_spec "column" {{ isValidColumn }}) (w4_unint_z3 []);
+llvm_verify bitcode "root.isValidBox" [] false
+    (unit_validator_spec "box" {{ isValidBox }}) (w4_unint_z3 []);

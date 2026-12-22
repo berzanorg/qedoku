@@ -11,12 +11,31 @@ digitBit digit = 1 << digit
 isValidDigit : [8] -> Bit
 isValidDigit digit = (digit >= 1) && (digit <= 9)
 
-rowMask : Grid -> [8] -> [16]
-rowMask grid row =
-    foldl (||) 0 [ digitBit (grid @ (row * 9 + column)) | column <- [0..8] ]
+rowIndex : [8] -> [8] -> [8]
+rowIndex row column = row * 9 + column
+
+columnIndex : [8] -> [8] -> [8]
+columnIndex column row = row * 9 + column
+
+boxIndex : [8] -> [8] -> [8]
+boxIndex box cell =
+    (box / 3) * 27 + (box % 3) * 3 + (cell / 3) * 9 + (cell % 3)
+
+unitMask : Grid -> ([8] -> [8]) -> [16]
+unitMask grid cellIndex =
+    foldl (||) 0 [ digitBit (grid @ cellIndex i) | i <- [0..8] ]
+
+isValidUnit : Grid -> ([8] -> [8] -> [8]) -> [8] -> Bit
+isValidUnit solution unitIndex unit =
+    (unit < 9) &&
+    and [ isValidDigit (solution @ unitIndex unit i) | i <- [0..8] ] &&
+    (unitMask solution (unitIndex unit) == fullDigitMask)
 
 isValidRow : Grid -> [8] -> Bit
-isValidRow solution row =
-    (row < 9) &&
-    and [ isValidDigit (solution @ (row * 9 + column)) | column <- [0..8] ] &&
-    (rowMask solution row == fullDigitMask)
+isValidRow solution row = isValidUnit solution rowIndex row
+
+isValidColumn : Grid -> [8] -> Bit
+isValidColumn solution column = isValidUnit solution columnIndex column
+
+isValidBox : Grid -> [8] -> Bit
+isValidBox solution box = isValidUnit solution boxIndex box
