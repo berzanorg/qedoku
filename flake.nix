@@ -54,8 +54,10 @@
           settings = {
             on-unmatched = "fatal";
             excludes = [
-              # Lean 4 does not have a formatter.
+              # Cryptol, Lean 4, and SAW do not have formatters.
+              "*.cry"
               "*.lean"
+              "*.saw"
               ".gitignore"
               "flake.lock"
               "lean/lake-manifest.json"

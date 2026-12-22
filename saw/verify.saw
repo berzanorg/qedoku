@@ -1,0 +1,3 @@
+import "Qedoku.cry";
+
+bitcode <- llvm_load_module "../zig-out/bitcode/qedoku.bc";
