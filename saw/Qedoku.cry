@@ -58,3 +58,62 @@ isValidSolution puzzle solution =
           matchesPuzzleRow puzzle solution unit
         | unit <- [0..8]
         ]
+
+type BandVec = [4][32]
+
+type State = ([9]BandVec, BandVec)
+
+allBandCells : [32]
+allBandCells = 0x07ffffff
+
+allCellsMask : BandVec
+allCellsMask = [allBandCells, allBandCells, allBandCells, 0]
+
+zeroBandVec : BandVec
+zeroBandVec = [0, 0, 0, 0]
+
+initialState : State
+initialState = (repeat allCellsMask, zeroBandVec)
+
+cellMask : [8] -> BandVec
+cellMask cell =
+    [ if band == (cell / 27) then (1 << (cell % 27)) else 0
+    | band <- [0..3]
+    ]
+
+isPeer : [8] -> [8] -> Bit
+isPeer a b =
+    (a != b) &&
+    ((a / 9 == b / 9) ||
+     (a % 9 == b % 9) ||
+     (((a / 27) == (b / 27)) && (((a % 9) / 3) == ((b % 9) / 3))))
+
+peerClearMask : [8] -> BandVec
+peerClearMask cell =
+    ~ (foldl (||) zeroBandVec
+        [ if isPeer cell other then cellMask other else zeroBandVec
+        | other <- [0..80]
+        ])
+
+vecNonZero : BandVec -> Bit
+vecNonZero v = ((v @ 0) || (v @ 1) || (v @ 2)) != 0
+
+assignCell : State -> [8] -> [8] -> (Bit, State)
+assignCell (candidates, assigned) cell digit =
+    if (cell >= 81) || ~(isValidDigit digit) then
+        (False, (candidates, assigned))
+    else if ~(vecNonZero ((candidates @ digitIndex) && mask)) then
+        (False, (candidates, assigned))
+    else
+        (True, (updatedCandidates, assigned || mask))
+  where
+    digitIndex = digit - 1
+    mask = cellMask cell
+    clearMask = ~mask
+    peers = peerClearMask cell
+    updatedCandidates =
+        [ if d == digitIndex
+            then ((candidates @ d) && clearMask && peers) || mask
+            else (candidates @ d) && clearMask
+        | d <- [0..8]
+        ]

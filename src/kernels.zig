@@ -2,8 +2,20 @@ const std = @import("std");
 
 pub const side_length = 9;
 pub const cell_count = side_length * side_length;
+pub const band_cell_count = side_length * 3;
 
 pub const Grid = [cell_count]u8;
+
+// Lanes 0 through 2 hold 27 cells per horizontal band; lane 3 is always zero.
+pub const BandVec = @Vector(4, u32);
+
+pub const all_band_cells: u32 = 0x07FF_FFFF;
+pub const all_cells_mask: BandVec = .{ all_band_cells, all_band_cells, all_band_cells, 0 };
+
+pub const State = extern struct {
+    candidates: [side_length][4]u32 align(16),
+    assigned: [4]u32 align(16),
+};
 
 // Bits 1 through 9 set, representing a complete set of Sudoku digits.
 const full_digit_mask: u16 = 0x3FE;
@@ -75,11 +87,54 @@ pub fn matchesPuzzleRow(puzzle: *const Grid, solution: *const Grid, row: u8) cal
     return true;
 }
 
+/// Assigns `digit` (1 through 9) using precomputed 3-band cell and peer-clear masks.
+pub fn assignCellMasked(
+    state: *State,
+    digit: u8,
+    cell_band_0: u32,
+    cell_band_1: u32,
+    cell_band_2: u32,
+    peer_band_0: u32,
+    peer_band_1: u32,
+    peer_band_2: u32,
+) callconv(.c) bool {
+    if (digit < 1 or digit > side_length) return false;
+
+    const digit_index: usize = digit - 1;
+    // Initialize vectors via @splat before lane writes so unoptimized IR has no undef stack loads.
+    var cell_vec: BandVec = @splat(0);
+    cell_vec[0] = cell_band_0;
+    cell_vec[1] = cell_band_1;
+    cell_vec[2] = cell_band_2;
+
+    var peer_clear_vec: BandVec = @splat(~@as(u32, 0));
+    peer_clear_vec[0] = peer_band_0;
+    peer_clear_vec[1] = peer_band_1;
+    peer_clear_vec[2] = peer_band_2;
+
+    const candidates: *[side_length]BandVec = @ptrCast(&state.candidates);
+    const assigned: *BandVec = @ptrCast(&state.assigned);
+
+    const masked = candidates[digit_index] & cell_vec;
+    if ((masked[0] | masked[1] | masked[2]) == 0) return false;
+
+    const clear_cell = ~cell_vec;
+    inline for (0..side_length) |d| {
+        const is_target: @Vector(4, bool) = @splat(d == digit_index);
+        const mask = @select(u32, is_target, peer_clear_vec, clear_cell);
+        candidates[d] &= mask;
+    }
+    assigned.* |= cell_vec;
+
+    return true;
+}
+
 comptime {
     @export(&isValidRow, .{ .name = "qedoku_is_valid_row" });
     @export(&isValidColumn, .{ .name = "qedoku_is_valid_column" });
     @export(&isValidBox, .{ .name = "qedoku_is_valid_box" });
     @export(&matchesPuzzleRow, .{ .name = "qedoku_matches_puzzle_row" });
+    @export(&assignCellMasked, .{ .name = "qedoku_assign_cell_masked" });
 }
 
 pub const test_valid_solution: Grid = .{

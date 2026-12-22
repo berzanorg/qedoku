@@ -57,3 +57,25 @@ let is_valid_solution_spec = do {
 llvm_verify bitcode "root.isValidSolution"
     [is_valid_row_ov, is_valid_column_ov, is_valid_box_ov, matches_puzzle_row_ov]
     false is_valid_solution_spec (w4_unint_z3 []);
+
+let band_vec_t = llvm_array 4 (llvm_int 32);
+let state_t = llvm_struct_type [llvm_array 9 band_vec_t, band_vec_t];
+
+let assign_cell_spec = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    cell <- llvm_fresh_var "cell" (llvm_int 8);
+    digit <- llvm_fresh_var "digit" (llvm_int 8);
+
+    llvm_execute_func [state_ptr, llvm_term cell, llvm_term digit];
+
+    let result = {{ assignCell (candidates, assigned) cell digit }};
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term {{ result.1.0 }}, llvm_term {{ result.1.1 }}]);
+    llvm_return (llvm_term {{ [result.0] }});
+};
+
+llvm_verify bitcode "root.assignCell" [] false
+    assign_cell_spec (w4_unint_z3 []);
