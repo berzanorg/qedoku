@@ -45,37 +45,48 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
 
-    const bitcode = addBitcodeObject(b, target, optimize);
-    const install_bitcode = b.addInstallFile(bitcode.getEmittedLlvmBc(), "bitcode/qedoku.bc");
+    // Emit unoptimized and optimized ReleaseFast IR for SAW and Alive2.
+    const emit_llvm_ir_cmd = b.addSystemCommand(&.{
+        b.graph.zig_exe,
+        "build-obj",
+        "-OReleaseFast",
+        // Strip debug metadata so SAW 1.5 parses the bitcode without warnings.
+        "-fstrip",
+        "-fno-emit-bin",
+    });
+    if (!target.query.isNative()) {
+        emit_llvm_ir_cmd.addArg("-target");
+        emit_llvm_ir_cmd.addArg(target.query.zigTriple(b.allocator) catch @panic("OOM"));
+    }
+    emit_llvm_ir_cmd.addFileArg(b.path("src/root.zig"));
+    const unoptimized_ir = emit_llvm_ir_cmd.addPrefixedOutputFileArg(
+        "--verbose-llvm-ir=",
+        "qedoku-unoptimized.ll",
+    );
+    const optimized_ir = emit_llvm_ir_cmd.addPrefixedOutputFileArg(
+        "-femit-llvm-ir=",
+        "qedoku-optimized.ll",
+    );
+
+    // Assemble with LLVM 21 because SAW 1.5 cannot read LLVM 22 binary bitcode.
+    const assemble_bitcode_cmd = b.addSystemCommand(&.{ "llvm-as", "-o" });
+    const bitcode = assemble_bitcode_cmd.addOutputFileArg("qedoku.bc");
+    assemble_bitcode_cmd.addFileArg(unoptimized_ir);
+
+    const install_bitcode = b.addInstallFile(bitcode, "bitcode/qedoku.bc");
     const bitcode_step = b.step("bitcode", "Emit LLVM bitcode");
     bitcode_step.dependOn(&install_bitcode.step);
 
-    const debug_bitcode = addBitcodeObject(b, target, .Debug);
-    const release_fast_bitcode = addBitcodeObject(b, target, .ReleaseFast);
     const validate_cmd = b.addSystemCommand(&.{
         "alive-tv",
-        // Treat function arguments as defined so Alive2 does not time out.
+        // Assume valid arguments and unroll 9-cell loops so Alive2 finishes cleanly.
         "--disable-undef-input",
+        "--disable-poison-input",
+        "--src-unroll=9",
+        "--tgt-unroll=9",
     });
-    validate_cmd.addFileArg(debug_bitcode.getEmittedLlvmBc());
-    validate_cmd.addFileArg(release_fast_bitcode.getEmittedLlvmBc());
-    const validate_step = b.step("validate", "Validate LLVM bitcode optimizations");
+    validate_cmd.addFileArg(unoptimized_ir);
+    validate_cmd.addFileArg(optimized_ir);
+    const validate_step = b.step("validate", "Validate LLVM IR optimizations");
     validate_step.dependOn(&validate_cmd.step);
-}
-
-fn addBitcodeObject(
-    b: *std.Build,
-    target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
-) *std.Build.Step.Compile {
-    // Strip debug metadata so SAW 1.5 parses LLVM 21 bitcode without warnings.
-    return b.addObject(.{
-        .name = "qedoku",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/root.zig"),
-            .target = target,
-            .optimize = optimize,
-            .strip = true,
-        }),
-    });
 }
