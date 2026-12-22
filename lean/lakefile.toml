@@ -1,0 +1,6 @@
+name = "qedoku"
+version = "0.0.0"
+defaultTargets = ["Qedoku"]
+
+[[lean_lib]]
+name = "Qedoku"

@@ -1,2 +1,3 @@
+.lake/
 .zig-cache/
 zig-out/

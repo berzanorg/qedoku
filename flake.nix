@@ -48,13 +48,17 @@
             pkgs.alejandra
             pkgs.gitMinimal
             pkgs.rumdl
+            pkgs.taplo
             pkgs.zig
           ];
           settings = {
             on-unmatched = "fatal";
             excludes = [
+              # Lean 4 does not have a formatter.
+              "*.lean"
               ".gitignore"
               "flake.lock"
+              "lean/lake-manifest.json"
             ];
             formatter.alejandra = {
               command = "alejandra";
@@ -70,6 +74,11 @@
                 "--config=MD013.reflow = true"
               ];
               includes = ["*.md"];
+            };
+            formatter.taplo = {
+              command = "taplo";
+              options = ["format"];
+              includes = ["*.toml"];
             };
             formatter.zig = {
               command = "zig";
