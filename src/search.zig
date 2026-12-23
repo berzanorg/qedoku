@@ -1,0 +1,158 @@
+const std = @import("std");
+const kernels = @import("kernels.zig");
+const state_mod = @import("state.zig");
+const propagate_mod = @import("propagate.zig");
+
+const side_length = kernels.side_length;
+const cell_count = kernels.cell_count;
+const band_cell_count = kernels.band_cell_count;
+const Grid = kernels.Grid;
+const BandVec = kernels.BandVec;
+const all_band_cells = kernels.all_band_cells;
+const all_cells_mask = kernels.all_cells_mask;
+const State = kernels.State;
+
+pub const Frame = extern struct {
+    state: State,
+    remaining: u16,
+    cell: u8,
+};
+
+fn stepSelectBranchCellBand(
+    mask: *u32,
+    best_cell: *u8,
+    best_score: *u8,
+    unassigned: BandVec,
+    band_start: u8,
+) callconv(.c) bool {
+    const band_mask = mask.* & all_band_cells;
+    if (band_mask == 0 or band_start > cell_count - band_cell_count) return false;
+
+    const bit: u5 = @intCast(@ctz(band_mask));
+    mask.* = band_mask & (band_mask - 1);
+    const cell: u8 = band_start + bit;
+
+    const peers = unassigned & ~@as(BandVec, state_mod.peer_clear_masks[cell]);
+    const score: u8 = @intCast(@as(u32, @popCount(peers[0])) + @popCount(peers[1]) + @popCount(peers[2]));
+    if (score > best_score.*) {
+        best_score.* = score;
+        best_cell.* = cell;
+    }
+    return true;
+}
+
+/// Selects an unassigned cell with the fewest remaining candidates, tie-breaking by unassigned peers.
+pub fn selectBranchCell(state: *const State) callconv(.c) u8 {
+    const min_mask = kernels.scanMinCandidates(state);
+    const first = kernels.findFirstCell(min_mask);
+    if (first == cell_count) return cell_count;
+
+    const b0 = min_mask[0] & all_band_cells;
+    const b1 = min_mask[1] & all_band_cells;
+    const b2 = min_mask[2] & all_band_cells;
+    if ((@as(u32, @popCount(b0)) + @popCount(b1) + @popCount(b2)) == 1) return first;
+
+    const assigned: BandVec = state.assigned;
+    const unassigned = ~assigned & all_cells_mask;
+    var best_cell: u8 = first;
+    var best_score: u8 = 0;
+
+    inline for (0..3) |band| {
+        var mask = min_mask[band] & all_band_cells;
+        if (mask != 0) {
+            for (0..8) |_| {
+                if (!stepSelectBranchCellBand(
+                    &mask,
+                    &best_cell,
+                    &best_score,
+                    unassigned,
+                    @intCast(band * band_cell_count),
+                )) break;
+            }
+        }
+    }
+    return best_cell;
+}
+
+/// Initializes `frame.cell` and `frame.remaining` for `frame.state`, returning `false` if solved.
+pub fn initFrame(frame: *Frame) callconv(.c) bool {
+    const cell = selectBranchCell(&frame.state);
+    if (cell == cell_count) return false;
+    frame.cell = cell;
+    frame.remaining = kernels.cellCandidates(&frame.state, cell);
+    return true;
+}
+
+/// Pops the lowest untried candidate from `frame`, copies its state to `child`, and assigns it.
+pub fn nextBranch(frame: *Frame, child: *State) callconv(.c) bool {
+    if (frame.remaining == 0) return false;
+    const digit: u8 = @as(u8, @intCast(@ctz(frame.remaining))) + 1;
+    frame.remaining &= frame.remaining - 1;
+    child.* = frame.state;
+    return state_mod.assignCell(child, frame.cell, digit);
+}
+
+/// Solves `puzzle`, storing the first solution in `out` and returning up to `limit` solutions found.
+pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
+    if (limit == 0) return 0;
+
+    var stack: [cell_count + 1]Frame = undefined;
+    var frame_dirty: [cell_count + 1]u16 = undefined;
+    if (!state_mod.initState(puzzle, &stack[0].state)) return 0;
+    if (!propagate_mod.propagate(&stack[0].state)) return 0;
+
+    if (!initFrame(&stack[0])) {
+        state_mod.extractSolution(&stack[0].state, out);
+        return 1;
+    }
+    frame_dirty[0] = stack[0].remaining;
+
+    var depth: usize = 1;
+    var count: u8 = 0;
+
+    while (depth > 0) {
+        if (!nextBranch(&stack[depth - 1], &stack[depth].state)) {
+            depth -= 1;
+            continue;
+        }
+        if (!propagate_mod.propagateWithDirty(&stack[depth].state, frame_dirty[depth - 1])) continue;
+        if (!initFrame(&stack[depth])) {
+            if (count == 0) state_mod.extractSolution(&stack[depth].state, out);
+            count += 1;
+            if (count >= limit) return count;
+            continue;
+        }
+        frame_dirty[depth] = stack[depth].remaining;
+        depth += 1;
+    }
+
+    return count;
+}
+
+test "selectBranchCell chooses the minimum candidate unassigned cell or cell_count" {
+    var state: State = .{
+        .candidates = @splat(@as([4]u32, all_cells_mask)),
+        .assigned = @splat(0),
+    };
+    try std.testing.expectEqual(@as(u8, 0), selectBranchCell(&state));
+
+    for (3..side_length) |d| {
+        state.candidates[d][1] &= ~@as(u32, 1 << 4);
+    }
+    try std.testing.expectEqual(@as(u8, 31), selectBranchCell(&state));
+
+    // When two cells tie on minimum candidate count, prefer the one with more unassigned peers.
+    var tied_state: State = .{
+        .candidates = @splat(@as([4]u32, all_cells_mask)),
+        .assigned = @splat(0),
+    };
+    try std.testing.expect(state_mod.assignCell(&tied_state, 1, 9));
+    for (2..side_length) |d| {
+        tied_state.candidates[d][0] &= ~@as(u32, 1 << 0);
+        tied_state.candidates[d][1] &= ~@as(u32, 1 << 13);
+    }
+    try std.testing.expectEqual(@as(u8, 40), selectBranchCell(&tied_state));
+
+    state.assigned = all_cells_mask;
+    try std.testing.expectEqual(@as(u8, cell_count), selectBranchCell(&state));
+}

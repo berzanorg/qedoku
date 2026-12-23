@@ -1,0 +1,172 @@
+const std = @import("std");
+const kernels = @import("kernels.zig");
+
+const side_length = kernels.side_length;
+const cell_count = kernels.cell_count;
+const band_cell_count = kernels.band_cell_count;
+const Grid = kernels.Grid;
+const BandVec = kernels.BandVec;
+const all_cells_mask = kernels.all_cells_mask;
+const State = kernels.State;
+
+pub const cell_masks: [cell_count][4]u32 align(16) = blk: {
+    var masks: [cell_count][4]u32 = undefined;
+    for (0..cell_count) |cell| {
+        var mask: [4]u32 = @splat(0);
+        mask[cell / band_cell_count] = @as(u32, 1) << @intCast(cell % band_cell_count);
+        masks[cell] = mask;
+    }
+    break :blk masks;
+};
+
+pub const peer_clear_masks: [cell_count][4]u32 align(16) = blk: {
+    @setEvalBranchQuota(10000);
+    var masks: [cell_count][4]u32 = undefined;
+    for (0..cell_count) |cell| {
+        const cell_row = cell / side_length;
+        const cell_column = cell % side_length;
+        const cell_box = (cell_row / 3) * 3 + (cell_column / 3);
+        var peer_mask: BandVec = @splat(0);
+        for (0..cell_count) |other| {
+            if (other == cell) continue;
+            const other_row = other / side_length;
+            const other_column = other % side_length;
+            const other_box = (other_row / 3) * 3 + (other_column / 3);
+            if (other_row == cell_row or other_column == cell_column or other_box == cell_box) {
+                const other_vec: BandVec = cell_masks[other];
+                peer_mask |= other_vec;
+            }
+        }
+        masks[cell] = ~peer_mask;
+    }
+    break :blk masks;
+};
+
+/// Assigns `digit` (1 through 9) to `cell` (0 through 80), eliminating conflicting candidates.
+pub fn assignCell(state: *State, cell: u8, digit: u8) callconv(.c) bool {
+    if (cell >= cell_count) return false;
+    const cell_mask = cell_masks[cell];
+    const peer_clear_mask = peer_clear_masks[cell];
+    return kernels.assignCellMasked(
+        state,
+        digit,
+        cell_mask[0],
+        cell_mask[1],
+        cell_mask[2],
+        peer_clear_mask[0],
+        peer_clear_mask[1],
+        peer_clear_mask[2],
+    );
+}
+
+fn applyClue(ok: bool, state: *State, cell: u8, clue: u8) callconv(.c) bool {
+    if (!ok) return false;
+    if (clue == 0) return true;
+    return assignCell(state, cell, clue);
+}
+
+/// Initializes `out` from `puzzle`, returning `false` on an invalid clue or immediate contradiction.
+pub fn initState(puzzle: *const Grid, out: *State) callconv(.c) bool {
+    var local: State = .{
+        .candidates = @splat(@as([4]u32, all_cells_mask)),
+        .assigned = @splat(0),
+    };
+
+    var ok = true;
+    for (0..cell_count) |cell| {
+        ok = applyClue(ok, &local, @intCast(cell), puzzle[cell]);
+    }
+
+    out.* = local;
+    return ok;
+}
+
+fn maskToDigit(mask: u16) callconv(.c) u8 {
+    if (mask == 0) return 0;
+    return @as(u8, @intCast(@ctz(mask))) + 1;
+}
+
+/// Returns the lowest candidate digit (1 through 9) at `cell`, or `0` if none remain.
+pub fn cellDigit(state: *const State, cell: u8) callconv(.c) u8 {
+    return maskToDigit(kernels.cellCandidates(state, cell));
+}
+
+fn extractBand(state: *const State, band: u8, out: *Grid) callconv(.c) void {
+    if (band >= 3) return;
+    const band_index: usize = band;
+    const band_start: usize = band_index * band_cell_count;
+    var band_candidates: [side_length]u32 = undefined;
+    inline for (0..side_length) |d| {
+        band_candidates[d] = state.candidates[d][band_index];
+    }
+    for (0..band_cell_count) |bit| {
+        var mask: u16 = 0;
+        inline for (0..side_length) |d| {
+            mask |= @as(u16, @intCast(band_candidates[d] & 1)) << @intCast(d);
+            band_candidates[d] >>= 1;
+        }
+        out[band_start + bit] = maskToDigit(mask);
+    }
+}
+
+/// Extracts each cell's lowest candidate digit (1 through 9, or `0` if empty) into `out`.
+pub fn extractSolution(state: *const State, out: *Grid) callconv(.c) void {
+    // Initialize out so SAW's compositional band proofs see a defined buffer.
+    out.* = @splat(0);
+    extractBand(state, 0, out);
+    extractBand(state, 1, out);
+    extractBand(state, 2, out);
+}
+
+test "assignCell eliminates peers and rejects conflicts" {
+    var state: State = .{
+        .candidates = @splat(@as([4]u32, all_cells_mask)),
+        .assigned = @splat(0),
+    };
+
+    try std.testing.expect(!assignCell(&state, cell_count, 1));
+    try std.testing.expect(!assignCell(&state, 0, 0));
+    try std.testing.expect(!assignCell(&state, 0, 10));
+
+    try std.testing.expect(assignCell(&state, 0, 5));
+    try std.testing.expectEqual(@as(u32, 1), state.assigned[0] & 1);
+    try std.testing.expectEqual(@as(u32, 1), state.candidates[4][0] & 1);
+    try std.testing.expectEqual(@as(u32, 0), state.candidates[0][0] & 1);
+    try std.testing.expect(!assignCell(&state, 1, 5));
+    try std.testing.expect(!assignCell(&state, side_length, 5));
+    try std.testing.expect(!assignCell(&state, side_length + 1, 5));
+    try std.testing.expect(!assignCell(&state, 0, 3));
+}
+
+test "initState initializes valid puzzles and rejects conflicting clues" {
+    var state: State = undefined;
+    try std.testing.expect(initState(&kernels.test_valid_solution, &state));
+    try std.testing.expectEqual(@as([4]u32, all_cells_mask), state.assigned);
+
+    var conflicting_puzzle: Grid = @splat(0);
+    conflicting_puzzle[0] = 5;
+    conflicting_puzzle[1] = 5;
+    try std.testing.expect(!initState(&conflicting_puzzle, &state));
+
+    var invalid_clue: Grid = @splat(0);
+    invalid_clue[0] = 10;
+    try std.testing.expect(!initState(&invalid_clue, &state));
+}
+
+test "cellDigit and extractSolution recover solved grids and report empty cells" {
+    var state: State = undefined;
+    try std.testing.expect(initState(&kernels.test_valid_solution, &state));
+
+    var extracted: Grid = undefined;
+    extractSolution(&state, &extracted);
+    try std.testing.expectEqual(kernels.test_valid_solution, extracted);
+    try std.testing.expectEqual(@as(u8, 0), cellDigit(&state, cell_count));
+
+    // Clearing all candidates of cell 0 yields 0 for that cell.
+    for (0..side_length) |d| {
+        state.candidates[d][0] &= ~@as(u32, 1);
+    }
+    try std.testing.expectEqual(@as(u8, 0), cellDigit(&state, 0));
+    extractSolution(&state, &extracted);
+    try std.testing.expectEqual(@as(u8, 0), extracted[0]);
+}

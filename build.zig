@@ -59,6 +59,9 @@ pub fn build(b: *std.Build) void {
     }
     emit_bitcode_ir_cmd.addFileArg(b.path("src/root.zig"));
     emit_bitcode_ir_cmd.addFileInput(b.path("src/kernels.zig"));
+    emit_bitcode_ir_cmd.addFileInput(b.path("src/state.zig"));
+    emit_bitcode_ir_cmd.addFileInput(b.path("src/propagate.zig"));
+    emit_bitcode_ir_cmd.addFileInput(b.path("src/search.zig"));
     // Emit the object file into the cache so Zig runs the full ReleaseFast LLVM pipeline.
     _ = emit_bitcode_ir_cmd.addPrefixedOutputFileArg("-femit-bin=", "qedoku.o");
     const bitcode_unoptimized_ir = emit_bitcode_ir_cmd.addPrefixedOutputFileArg(
