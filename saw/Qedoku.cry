@@ -409,7 +409,13 @@ scanMinCandidates (candidates, assigned) =
     m9 = b3 && nb2 && nb1 && b0 && unassigned
 
 popcount32 : [32] -> [8]
-popcount32 x = foldl (+) 0 [ zext [b] | b <- x ]
+popcount32 x = drop b5
+  where
+    b1 = (x && 0x55555555) + ((x >> 1) && 0x55555555)
+    b2 = (b1 && 0x33333333) + ((b1 >> 2) && 0x33333333)
+    b3 = (b2 + (b2 >> 4)) && 0x0f0f0f0f
+    b4 = b3 + (b3 >> 8)
+    b5 = (b4 + (b4 >> 16)) && 0x0000003f
 
 unassignedPeerCount : BandVec -> [8] -> [8]
 unassignedPeerCount unassigned cell =

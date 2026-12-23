@@ -15,11 +15,11 @@ let unit_validator_spec index_name predicate = do {
 };
 
 is_valid_row_ov <- llvm_verify bitcode "kernels.isValidRow" [] false
-    (unit_validator_spec "row" {{ isValidRow }}) (w4_unint_z3 []);
+    (unit_validator_spec "row" {{ isValidRow }}) (w4_unint_bitwuzla []);
 is_valid_column_ov <- llvm_verify bitcode "kernels.isValidColumn" [] false
-    (unit_validator_spec "column" {{ isValidColumn }}) (w4_unint_z3 []);
+    (unit_validator_spec "column" {{ isValidColumn }}) (w4_unint_bitwuzla []);
 is_valid_box_ov <- llvm_verify bitcode "kernels.isValidBox" [] false
-    (unit_validator_spec "box" {{ isValidBox }}) (w4_unint_z3 []);
+    (unit_validator_spec "box" {{ isValidBox }}) (w4_unint_bitwuzla []);
 
 let matches_puzzle_row_spec = do {
     puzzle <- llvm_fresh_var "puzzle" (llvm_array 81 (llvm_int 8));
@@ -38,7 +38,7 @@ let matches_puzzle_row_spec = do {
 };
 
 matches_puzzle_row_ov <- llvm_verify bitcode "kernels.matchesPuzzleRow" [] false
-    matches_puzzle_row_spec (w4_unint_z3 []);
+    matches_puzzle_row_spec (w4_unint_bitwuzla []);
 
 let is_valid_solution_spec = do {
     puzzle <- llvm_fresh_var "puzzle" (llvm_array 81 (llvm_int 8));
@@ -56,7 +56,7 @@ let is_valid_solution_spec = do {
 
 llvm_verify bitcode "root.isValidSolution"
     [is_valid_row_ov, is_valid_column_ov, is_valid_box_ov, matches_puzzle_row_ov]
-    false is_valid_solution_spec (w4_unint_z3 []);
+    false is_valid_solution_spec (w4_unint_bitwuzla []);
 
 let band_vec_t = llvm_array 4 (llvm_int 32);
 let state_t = llvm_struct_type [llvm_array 9 band_vec_t, band_vec_t];
@@ -78,7 +78,7 @@ let assign_cell_spec = do {
 };
 
 assign_cell_ov <- llvm_verify bitcode "state.assignCell" [] false
-    assign_cell_spec (w4_unint_z3 []);
+    assign_cell_spec (w4_unint_bitwuzla []);
 
 let apply_clue_spec = do {
     ok <- llvm_fresh_var "ok" (llvm_int 1);
@@ -98,7 +98,7 @@ let apply_clue_spec = do {
 };
 
 apply_clue_ov <- llvm_verify bitcode "state.applyClue" [assign_cell_ov] false
-    apply_clue_spec (w4_unint_z3 ["assignCell"]);
+    apply_clue_spec (w4_unint_bitwuzla ["assignCell"]);
 
 let init_state_spec = do {
     puzzle <- llvm_fresh_var "puzzle" (llvm_array 81 (llvm_int 8));
@@ -115,7 +115,7 @@ let init_state_spec = do {
 };
 
 llvm_verify bitcode "state.initState" [apply_clue_ov] false
-    init_state_spec (w4_unint_z3 ["initStep"]);
+    init_state_spec (w4_unint_bitwuzla ["initStep"]);
 
 let has_contradiction_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
@@ -129,7 +129,7 @@ let has_contradiction_spec = do {
 };
 
 has_contradiction_ov <- llvm_verify bitcode "kernels.hasContradiction" [] false
-    has_contradiction_spec (w4_unint_z3 []);
+    has_contradiction_spec (w4_unint_bitwuzla []);
 
 let scan_mask_spec fn = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
@@ -143,9 +143,9 @@ let scan_mask_spec fn = do {
 };
 
 scan_naked_singles_ov <- llvm_verify bitcode "kernels.scanNakedSingles" [] false
-    (scan_mask_spec {{ scanNakedSingles }}) (w4_unint_z3 []);
+    (scan_mask_spec {{ scanNakedSingles }}) (w4_unint_bitwuzla []);
 scan_bivalue_ov <- llvm_verify bitcode "kernels.scanBivalue" [] false
-    (scan_mask_spec {{ scanBivalue }}) (w4_unint_z3 []);
+    (scan_mask_spec {{ scanBivalue }}) (w4_unint_bitwuzla []);
 
 let find_first_cell_spec = do {
     mask <- llvm_fresh_var "mask" band_vec_t;
@@ -154,7 +154,7 @@ let find_first_cell_spec = do {
 };
 
 find_first_cell_ov <- llvm_verify bitcode "kernels.findFirstCell" [] false
-    find_first_cell_spec (w4_unint_z3 []);
+    find_first_cell_spec (w4_unint_bitwuzla []);
 
 let cell_candidates_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
@@ -170,7 +170,7 @@ let cell_candidates_spec = do {
 };
 
 cell_candidates_ov <- llvm_verify bitcode "kernels.cellCandidates" [] false
-    cell_candidates_spec (w4_unint_z3 []);
+    cell_candidates_spec (w4_unint_bitwuzla []);
 
 let step_naked_single_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
@@ -188,7 +188,7 @@ let step_naked_single_spec = do {
 step_naked_single_ov <- llvm_verify bitcode "propagate.stepNakedSingle"
     [has_contradiction_ov, scan_naked_singles_ov, find_first_cell_ov, cell_candidates_ov, assign_cell_ov]
     false step_naked_single_spec
-    (w4_unint_z3 ["hasContradiction", "scanNakedSingles", "findFirstCell", "cellCandidates", "assignCell"]);
+    (w4_unint_bitwuzla ["hasContradiction", "scanNakedSingles", "findFirstCell", "cellCandidates", "assignCell"]);
 
 let scan_hidden_singles_for_digit_spec = do {
     candidates <- llvm_fresh_var "candidates" band_vec_t;
@@ -198,7 +198,7 @@ let scan_hidden_singles_for_digit_spec = do {
 };
 
 scan_hidden_singles_for_digit_ov <- llvm_verify bitcode "kernels.scanHiddenSinglesForDigit" [] false
-    scan_hidden_singles_for_digit_spec (w4_unint_z3 []);
+    scan_hidden_singles_for_digit_spec (w4_unint_bitwuzla []);
 
 let try_hidden_single_digit_spec = do {
     status <- llvm_fresh_var "status" (llvm_int 8);
@@ -219,7 +219,7 @@ let try_hidden_single_digit_spec = do {
 try_hidden_single_digit_ov <- llvm_verify bitcode "propagate.tryHiddenSingleDigit"
     [scan_hidden_singles_for_digit_ov, find_first_cell_ov, assign_cell_ov]
     false try_hidden_single_digit_spec
-    (w4_unint_z3 ["scanHiddenSinglesForDigit", "findFirstCell", "assignCell"]);
+    (w4_unint_bitwuzla ["scanHiddenSinglesForDigit", "findFirstCell", "assignCell"]);
 
 let step_hidden_single_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
@@ -237,7 +237,7 @@ let step_hidden_single_spec = do {
 step_hidden_single_ov <- llvm_verify bitcode "propagate.stepHiddenSingle"
     [has_contradiction_ov, try_hidden_single_digit_ov]
     false step_hidden_single_spec
-    (w4_unint_z3 ["hasContradiction", "tryHiddenSingleDigit"]);
+    (w4_unint_bitwuzla ["hasContradiction", "tryHiddenSingleDigit"]);
 
 let reduce_box_line_for_digit_spec = do {
     candidates <- llvm_fresh_var "candidates" band_vec_t;
@@ -246,7 +246,7 @@ let reduce_box_line_for_digit_spec = do {
 };
 
 reduce_box_line_for_digit_ov <- llvm_verify bitcode "kernels.reduceBoxLineForDigit" [] false
-    reduce_box_line_for_digit_spec (w4_unint_z3 []);
+    reduce_box_line_for_digit_spec (w4_unint_bitwuzla []);
 
 let apply_box_line_digit_spec = do {
     changed <- llvm_fresh_var "changed" (llvm_int 1);
@@ -267,7 +267,7 @@ let apply_box_line_digit_spec = do {
 apply_box_line_digit_ov <- llvm_verify bitcode "propagate.applyBoxLineDigit"
     [reduce_box_line_for_digit_ov]
     false apply_box_line_digit_spec
-    (w4_unint_z3 ["reduceBoxLineForDigit"]);
+    (w4_unint_bitwuzla ["reduceBoxLineForDigit"]);
 
 let step_box_line_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
@@ -285,7 +285,7 @@ let step_box_line_spec = do {
 step_box_line_ov <- llvm_verify bitcode "propagate.stepBoxLine"
     [has_contradiction_ov, apply_box_line_digit_ov]
     false step_box_line_spec
-    (w4_unint_z3 ["hasContradiction", "applyBoxLineDigit"]);
+    (w4_unint_bitwuzla ["hasContradiction", "applyBoxLineDigit"]);
 
 let step_propagate_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
@@ -303,12 +303,14 @@ let step_propagate_spec = do {
 step_propagate_ov <- llvm_verify bitcode "propagate.stepPropagate"
     [step_naked_single_ov, step_hidden_single_ov, step_box_line_ov]
     false step_propagate_spec
-    (w4_unint_z3 ["stepNakedSingle", "stepHiddenSingle", "stepBoxLine"]);
+    (w4_unint_bitwuzla ["stepNakedSingle", "stepHiddenSingle", "stepBoxLine"]);
 
 scan_min_candidates_ov <- llvm_verify bitcode "kernels.scanMinCandidates" [] false
-    (scan_mask_spec {{ scanMinCandidates }}) (w4_unint_z3 []);
+    (scan_mask_spec {{ scanMinCandidates }}) (w4_unint_bitwuzla []);
 
-let step_select_branch_cell_band_spec = do {
+prove_print (w4_unint_bitwuzla []) {{ \x -> popcount32 x == foldl (+) (0 : [8]) [ zext [b] | b <- x ] }};
+
+let step_select_branch_cell_band_spec band_start = do {
     mask <- llvm_fresh_var "mask" (llvm_int 32);
     mask_ptr <- llvm_alloc (llvm_int 32);
     llvm_points_to mask_ptr (llvm_term mask);
@@ -322,7 +324,6 @@ let step_select_branch_cell_band_spec = do {
     llvm_points_to best_score_ptr (llvm_term best_score);
 
     unassigned <- llvm_fresh_var "unassigned" band_vec_t;
-    band_start <- llvm_fresh_var "band_start" (llvm_int 8);
 
     llvm_execute_func [mask_ptr, best_cell_ptr, best_score_ptr, llvm_term unassigned, llvm_term band_start];
 
@@ -333,8 +334,12 @@ let step_select_branch_cell_band_spec = do {
     llvm_return (llvm_term {{ [result.0] }});
 };
 
-step_select_branch_cell_band_ov <- llvm_verify bitcode "search.stepSelectBranchCellBand" [] false
-    step_select_branch_cell_band_spec (w4_unint_z3 []);
+step_select_branch_cell_band_0_ov <- llvm_verify bitcode "search.stepSelectBranchCellBand" [] false
+    (step_select_branch_cell_band_spec {{ 0 : [8] }}) (w4_unint_bitwuzla []);
+step_select_branch_cell_band_1_ov <- llvm_verify bitcode "search.stepSelectBranchCellBand" [] false
+    (step_select_branch_cell_band_spec {{ 27 : [8] }}) (w4_unint_bitwuzla []);
+step_select_branch_cell_band_2_ov <- llvm_verify bitcode "search.stepSelectBranchCellBand" [] false
+    (step_select_branch_cell_band_spec {{ 54 : [8] }}) (w4_unint_bitwuzla []);
 
 let select_branch_cell_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
@@ -348,9 +353,10 @@ let select_branch_cell_spec = do {
 };
 
 select_branch_cell_ov <- llvm_verify bitcode "search.selectBranchCell"
-    [scan_min_candidates_ov, find_first_cell_ov, step_select_branch_cell_band_ov]
+    [scan_min_candidates_ov, find_first_cell_ov,
+     step_select_branch_cell_band_0_ov, step_select_branch_cell_band_1_ov, step_select_branch_cell_band_2_ov]
     false select_branch_cell_spec
-    (w4_unint_z3 ["scanMinCandidates", "findFirstCell", "stepSelectBranchCellBand"]);
+    (w4_unint_bitwuzla ["scanMinCandidates", "findFirstCell", "stepSelectBranchCellBand"]);
 
 let mask_to_digit_spec = do {
     mask <- llvm_fresh_var "mask" (llvm_int 16);
@@ -359,7 +365,7 @@ let mask_to_digit_spec = do {
 };
 
 mask_to_digit_ov <- llvm_verify bitcode "state.maskToDigit" [] false
-    mask_to_digit_spec (w4_unint_z3 []);
+    mask_to_digit_spec (w4_unint_bitwuzla []);
 
 let cell_digit_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
@@ -377,7 +383,7 @@ let cell_digit_spec = do {
 cell_digit_ov <- llvm_verify bitcode "state.cellDigit"
     [cell_candidates_ov, mask_to_digit_ov]
     false cell_digit_spec
-    (w4_unint_z3 ["cellCandidates", "maskToDigit"]);
+    (w4_unint_bitwuzla ["cellCandidates", "maskToDigit"]);
 
 let extract_band_spec band_val = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
@@ -395,11 +401,11 @@ let extract_band_spec band_val = do {
 };
 
 extract_band_0_ov <- llvm_verify bitcode "state.extractBand" [mask_to_digit_ov] false
-    (extract_band_spec {{ 0 : [8] }}) (w4_unint_z3 ["maskToDigit"]);
+    (extract_band_spec {{ 0 : [8] }}) (w4_unint_bitwuzla ["maskToDigit"]);
 extract_band_1_ov <- llvm_verify bitcode "state.extractBand" [mask_to_digit_ov] false
-    (extract_band_spec {{ 1 : [8] }}) (w4_unint_z3 ["maskToDigit"]);
+    (extract_band_spec {{ 1 : [8] }}) (w4_unint_bitwuzla ["maskToDigit"]);
 extract_band_2_ov <- llvm_verify bitcode "state.extractBand" [mask_to_digit_ov] false
-    (extract_band_spec {{ 2 : [8] }}) (w4_unint_z3 ["maskToDigit"]);
+    (extract_band_spec {{ 2 : [8] }}) (w4_unint_bitwuzla ["maskToDigit"]);
 
 let extract_solution_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
@@ -417,7 +423,7 @@ let extract_solution_spec = do {
 extract_solution_ov <- llvm_verify bitcode "state.extractSolution"
     [extract_band_0_ov, extract_band_1_ov, extract_band_2_ov]
     false extract_solution_spec
-    (w4_unint_z3 ["cellDigit"]);
+    (w4_unint_bitwuzla ["cellDigit"]);
 
 let frame_t = llvm_struct_type [state_t, llvm_int 16, llvm_int 8, llvm_array 13 (llvm_int 8)];
 
@@ -444,7 +450,7 @@ let init_frame_spec = do {
 init_frame_ov <- llvm_verify bitcode "search.initFrame"
     [select_branch_cell_ov, cell_candidates_ov]
     false init_frame_spec
-    (w4_unint_z3 ["selectBranchCell", "cellCandidates"]);
+    (w4_unint_bitwuzla ["selectBranchCell", "cellCandidates"]);
 
 let next_branch_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
@@ -475,4 +481,4 @@ let next_branch_spec = do {
 next_branch_ov <- llvm_verify bitcode "search.nextBranch"
     [assign_cell_ov]
     false next_branch_spec
-    (w4_unint_z3 ["assignCell"]);
+    (w4_unint_bitwuzla ["assignCell"]);
