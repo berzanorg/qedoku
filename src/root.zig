@@ -25,6 +25,7 @@ pub const scanNakedSingles = kernels.scanNakedSingles;
 pub const scanBivalue = kernels.scanBivalue;
 pub const findFirstCell = kernels.findFirstCell;
 pub const cellCandidates = kernels.cellCandidates;
+pub const hasDigitHouseContradiction = kernels.hasDigitHouseContradiction;
 pub const scanHiddenSinglesForDigit = kernels.scanHiddenSinglesForDigit;
 pub const reduceBoxLineForDigit = kernels.reduceBoxLineForDigit;
 pub const scanMinCandidates = kernels.scanMinCandidates;

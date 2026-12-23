@@ -224,6 +224,29 @@ inline fn keepSingleBit(v: BandVec) BandVec {
     return @select(u32, (v & (v -% one)) == zero, v, zero);
 }
 
+/// Reports whether any row, column, or 3x3 box has zero remaining candidates for one digit.
+pub fn hasDigitHouseContradiction(candidates: BandVec) callconv(.c) bool {
+    const row_mask: BandVec = @splat(row_bits);
+    const r0 = candidates & row_mask;
+    const r1 = (candidates >> @splat(9)) & row_mask;
+    const r2 = (candidates >> @splat(18)) & row_mask;
+    const b0 = candidates & @as(BandVec, @splat(box_0_bits));
+    const b1 = candidates & @as(BandVec, @splat(box_1_bits));
+    const b2 = candidates & @as(BandVec, @splat(box_2_bits));
+
+    const band_one = r0 | r1 | r2;
+    const col_one = band_one[0] | band_one[1] | band_one[2];
+    const zero: BandVec = @splat(0);
+    const ones: BandVec = @splat(~@as(u32, 0));
+    const any_zero = @select(u32, r0 == zero, ones, zero) |
+        @select(u32, r1 == zero, ones, zero) |
+        @select(u32, r2 == zero, ones, zero) |
+        @select(u32, b0 == zero, ones, zero) |
+        @select(u32, b1 == zero, ones, zero) |
+        @select(u32, b2 == zero, ones, zero);
+    return col_one != row_bits or (any_zero[0] | any_zero[1] | any_zero[2]) != 0;
+}
+
 /// Returns the bitmask of unassigned hidden singles for one digit across all rows, boxes, and columns.
 pub fn scanHiddenSinglesForDigit(candidates: BandVec, assigned: BandVec) callconv(.c) BandVec {
     const row_mask: BandVec = @splat(row_bits);
@@ -255,7 +278,7 @@ pub fn scanHiddenSinglesForDigit(candidates: BandVec, assigned: BandVec) callcon
 }
 
 inline fn expandTriads(t: BandVec) BandVec {
-    return t | (t << @splat(1)) | (t << @splat(2));
+    return (t << @splat(3)) -% t;
 }
 
 inline fn otherTriads(t: BandVec) BandVec {
@@ -284,20 +307,16 @@ pub fn reduceBoxLineForDigit(candidates: BandVec) callconv(.c) BandVec {
     const m1 = (r1 | (r1 >> @splat(1)) | (r1 >> @splat(2))) & triad_mask;
     const m2 = (r2 | (r2 >> @splat(1)) | (r2 >> @splat(2))) & triad_mask;
 
-    const point_r0 = expandTriads(otherTriads(m0 & ~(m1 | m2)));
-    const point_r1 = expandTriads(otherTriads(m1 & ~(m0 | m2)));
-    const point_r2 = expandTriads(otherTriads(m2 & ~(m0 | m1)));
-
     const c0 = keepSingleBit(m0);
     const c1 = keepSingleBit(m1);
     const c2 = keepSingleBit(m2);
-    const claim_r0 = expandTriads(c1 | c2);
-    const claim_r1 = expandTriads(c0 | c2);
-    const claim_r2 = expandTriads(c0 | c1);
+    const clear_r0 = expandTriads(otherTriads(m0 & ~(m1 | m2)) | c1 | c2);
+    const clear_r1 = expandTriads(otherTriads(m1 & ~(m0 | m2)) | c0 | c2);
+    const clear_r2 = expandTriads(otherTriads(m2 & ~(m0 | m1)) | c0 | c1);
 
-    const row_clear = (point_r0 | claim_r0) |
-        ((point_r1 | claim_r1) << @splat(9)) |
-        ((point_r2 | claim_r2) << @splat(18));
+    const row_clear = clear_r0 |
+        (clear_r1 << @splat(9)) |
+        (clear_r2 << @splat(18));
 
     const band_one = r0 | r1 | r2;
     const o0 = band_one[0];
@@ -398,6 +417,7 @@ comptime {
     @export(&scanBivalue, .{ .name = "qedoku_scan_bivalue" });
     @export(&findFirstCell, .{ .name = "qedoku_find_first_cell" });
     @export(&cellCandidates, .{ .name = "qedoku_cell_candidates" });
+    @export(&hasDigitHouseContradiction, .{ .name = "qedoku_has_digit_house_contradiction" });
     @export(&scanHiddenSinglesForDigit, .{ .name = "qedoku_scan_hidden_singles_for_digit" });
     @export(&reduceBoxLineForDigit, .{ .name = "qedoku_reduce_box_line_for_digit" });
     @export(&scanMinCandidates, .{ .name = "qedoku_scan_min_candidates" });
@@ -551,6 +571,17 @@ test "scanHiddenSinglesForDigit finds row, box, and column hidden singles" {
     try std.testing.expectEqual(@as(BandVec, .{ 0, 0, (1 << 0) | (1 << 1) | (1 << 2), 0 }), scanHiddenSinglesForDigit(col_only, empty));
 
     try std.testing.expectEqual(empty, scanHiddenSinglesForDigit(row_only, .{ 1 << 0, 0, 0, 0 }));
+
+    try std.testing.expect(!hasDigitHouseContradiction(all_cells_mask));
+    try std.testing.expect(hasDigitHouseContradiction(.{ all_band_cells & ~row_bits, all_band_cells, all_band_cells, 0 }));
+    try std.testing.expect(hasDigitHouseContradiction(.{ all_band_cells & ~box_0_bits, all_band_cells, all_band_cells, 0 }));
+    const col0_mask: u32 = (1 << 0) | (1 << 9) | (1 << 18);
+    try std.testing.expect(hasDigitHouseContradiction(.{
+        all_band_cells & ~col0_mask,
+        all_band_cells & ~col0_mask,
+        all_band_cells & ~col0_mask,
+        0,
+    }));
 }
 
 test "reduceBoxLineForDigit applies pointing and claiming eliminations" {

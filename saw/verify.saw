@@ -80,25 +80,143 @@ let assign_cell_spec = do {
 assign_cell_ov <- llvm_verify bitcode "state.assignCell" [] false
     assign_cell_spec (w4_unint_bitwuzla []);
 
-let apply_clue_spec = do {
+let apply_clue_batch_spec = do {
     ok <- llvm_fresh_var "ok" (llvm_int 1);
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
-    assigned <- llvm_fresh_var "assigned" band_vec_t;
-    state_ptr <- llvm_alloc_aligned 16 state_t;
-    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+    placed <- llvm_fresh_var "placed" (llvm_array 9 band_vec_t);
+    cands_ptr <- llvm_alloc_aligned 16 (llvm_array 9 band_vec_t);
+    placed_ptr <- llvm_alloc_aligned 16 (llvm_array 9 band_vec_t);
+    llvm_points_to cands_ptr (llvm_term candidates);
+    llvm_points_to placed_ptr (llvm_term placed);
 
     cell <- llvm_fresh_var "cell" (llvm_int 8);
     clue <- llvm_fresh_var "clue" (llvm_int 8);
 
-    llvm_execute_func [llvm_term ok, state_ptr, llvm_term cell, llvm_term clue];
+    llvm_execute_func [llvm_term ok, cands_ptr, placed_ptr, llvm_term cell, llvm_term clue];
 
-    let result = {{ initStep (ok @ 0, (candidates, assigned)) (cell, clue) }};
-    llvm_points_to state_ptr (llvm_struct_value [llvm_term {{ result.1.0 }}, llvm_term {{ result.1.1 }}]);
+    let result = {{ applyClueBatch (ok @ 0, candidates, placed) (cell, clue) }};
+    llvm_points_to cands_ptr (llvm_term {{ result.1 }});
+    llvm_points_to placed_ptr (llvm_term {{ result.2 }});
     llvm_return (llvm_term {{ [result.0] }});
 };
 
-apply_clue_ov <- llvm_verify bitcode "state.applyClue" [assign_cell_ov] false
-    apply_clue_spec (w4_unint_bitwuzla ["assignCell"]);
+apply_clue_batch_ov <- llvm_verify bitcode "state.applyClueBatch" [] false
+    apply_clue_batch_spec (w4_unint_bitwuzla []);
+
+let step_init_mask4_spec = do {
+    nz <- llvm_fresh_var "nz" (llvm_int 8);
+    nz_ptr <- llvm_alloc (llvm_int 8);
+    llvm_points_to nz_ptr (llvm_term nz);
+
+    ok <- llvm_fresh_var "ok" (llvm_int 8);
+    ok_ptr <- llvm_alloc (llvm_int 8);
+    llvm_points_to ok_ptr (llvm_term ok);
+
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    placed <- llvm_fresh_var "placed" (llvm_array 9 band_vec_t);
+    cands_ptr <- llvm_alloc_aligned 16 (llvm_array 9 band_vec_t);
+    placed_ptr <- llvm_alloc_aligned 16 (llvm_array 9 band_vec_t);
+    llvm_points_to cands_ptr (llvm_term candidates);
+    llvm_points_to placed_ptr (llvm_term placed);
+
+    puzzle <- llvm_fresh_var "puzzle" (llvm_array 81 (llvm_int 8));
+    puzzle_ptr <- llvm_alloc_readonly (llvm_array 81 (llvm_int 8));
+    llvm_points_to puzzle_ptr (llvm_term puzzle);
+
+    base <- llvm_fresh_var "base" (llvm_int 8);
+
+    llvm_execute_func [nz_ptr, ok_ptr, cands_ptr, placed_ptr, puzzle_ptr, llvm_term base];
+
+    let result = {{ stepInitMask4 (nz, ok, candidates, placed) puzzle base }};
+    llvm_points_to nz_ptr (llvm_term {{ result.1 }});
+    llvm_points_to ok_ptr (llvm_term {{ result.2 }});
+    llvm_points_to cands_ptr (llvm_term {{ result.3 }});
+    llvm_points_to placed_ptr (llvm_term {{ result.4 }});
+    llvm_return (llvm_term {{ [result.0] }});
+};
+
+step_init_mask4_ov <- llvm_verify bitcode "state.stepInitMask4" [apply_clue_batch_ov] false
+    step_init_mask4_spec (w4_unint_bitwuzla ["applyClueBatch"]);
+
+let non_zero_mask_16_spec base_val = do {
+    puzzle <- llvm_fresh_var "puzzle" (llvm_array 81 (llvm_int 8));
+    puzzle_ptr <- llvm_alloc_readonly (llvm_array 81 (llvm_int 8));
+    llvm_points_to puzzle_ptr (llvm_term puzzle);
+
+    llvm_execute_func [puzzle_ptr, llvm_term base_val];
+
+    llvm_return (llvm_term {{ nonZeroMask16 puzzle base_val }});
+};
+
+non_zero_mask_16_0_ov <- llvm_verify bitcode "state.nonZeroMask16" [] false
+    (non_zero_mask_16_spec {{ 0 : [8] }}) (w4_unint_bitwuzla []);
+non_zero_mask_16_16_ov <- llvm_verify bitcode "state.nonZeroMask16" [] false
+    (non_zero_mask_16_spec {{ 16 : [8] }}) (w4_unint_bitwuzla []);
+non_zero_mask_16_32_ov <- llvm_verify bitcode "state.nonZeroMask16" [] false
+    (non_zero_mask_16_spec {{ 32 : [8] }}) (w4_unint_bitwuzla []);
+non_zero_mask_16_48_ov <- llvm_verify bitcode "state.nonZeroMask16" [] false
+    (non_zero_mask_16_spec {{ 48 : [8] }}) (w4_unint_bitwuzla []);
+non_zero_mask_16_64_ov <- llvm_verify bitcode "state.nonZeroMask16" [] false
+    (non_zero_mask_16_spec {{ 64 : [8] }}) (w4_unint_bitwuzla []);
+
+let init_mask4_spec = do {
+    ok <- llvm_fresh_var "ok" (llvm_int 1);
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    placed <- llvm_fresh_var "placed" (llvm_array 9 band_vec_t);
+    cands_ptr <- llvm_alloc_aligned 16 (llvm_array 9 band_vec_t);
+    placed_ptr <- llvm_alloc_aligned 16 (llvm_array 9 band_vec_t);
+    llvm_points_to cands_ptr (llvm_term candidates);
+    llvm_points_to placed_ptr (llvm_term placed);
+
+    puzzle <- llvm_fresh_var "puzzle" (llvm_array 81 (llvm_int 8));
+    puzzle_ptr <- llvm_alloc_readonly (llvm_array 81 (llvm_int 8));
+    llvm_points_to puzzle_ptr (llvm_term puzzle);
+
+    base <- llvm_fresh_var "base" (llvm_int 8);
+    mask <- llvm_fresh_var "mask" (llvm_int 8);
+
+    llvm_execute_func [llvm_term ok, cands_ptr, placed_ptr, puzzle_ptr, llvm_term base, llvm_term mask];
+
+    let result = {{ initMask4 (ok @ 0, candidates, placed) puzzle base mask }};
+    llvm_points_to cands_ptr (llvm_term {{ result.1 }});
+    llvm_points_to placed_ptr (llvm_term {{ result.2 }});
+    llvm_return (llvm_term {{ [result.0] }});
+};
+
+init_mask4_ov <- llvm_verify bitcode "state.initMask4" [step_init_mask4_ov] false
+    init_mask4_spec (w4_unint_bitwuzla ["stepInitMask4"]);
+
+let init_chunk_spec base_val = do {
+    ok <- llvm_fresh_var "ok" (llvm_int 1);
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    placed <- llvm_fresh_var "placed" (llvm_array 9 band_vec_t);
+    cands_ptr <- llvm_alloc_aligned 16 (llvm_array 9 band_vec_t);
+    placed_ptr <- llvm_alloc_aligned 16 (llvm_array 9 band_vec_t);
+    llvm_points_to cands_ptr (llvm_term candidates);
+    llvm_points_to placed_ptr (llvm_term placed);
+
+    puzzle <- llvm_fresh_var "puzzle" (llvm_array 81 (llvm_int 8));
+    puzzle_ptr <- llvm_alloc_readonly (llvm_array 81 (llvm_int 8));
+    llvm_points_to puzzle_ptr (llvm_term puzzle);
+
+    llvm_execute_func [llvm_term ok, cands_ptr, placed_ptr, puzzle_ptr, llvm_term base_val];
+
+    let result = {{ initChunk (ok @ 0, candidates, placed) puzzle base_val }};
+    llvm_points_to cands_ptr (llvm_term {{ result.1 }});
+    llvm_points_to placed_ptr (llvm_term {{ result.2 }});
+    llvm_return (llvm_term {{ [result.0] }});
+};
+
+init_chunk_0_ov <- llvm_verify bitcode "state.initChunk" [non_zero_mask_16_0_ov, init_mask4_ov] false
+    (init_chunk_spec {{ 0 : [8] }}) (w4_unint_bitwuzla ["nonZeroMask16", "initMask4"]);
+init_chunk_16_ov <- llvm_verify bitcode "state.initChunk" [non_zero_mask_16_16_ov, init_mask4_ov] false
+    (init_chunk_spec {{ 16 : [8] }}) (w4_unint_bitwuzla ["nonZeroMask16", "initMask4"]);
+init_chunk_32_ov <- llvm_verify bitcode "state.initChunk" [non_zero_mask_16_32_ov, init_mask4_ov] false
+    (init_chunk_spec {{ 32 : [8] }}) (w4_unint_bitwuzla ["nonZeroMask16", "initMask4"]);
+init_chunk_48_ov <- llvm_verify bitcode "state.initChunk" [non_zero_mask_16_48_ov, init_mask4_ov] false
+    (init_chunk_spec {{ 48 : [8] }}) (w4_unint_bitwuzla ["nonZeroMask16", "initMask4"]);
+init_chunk_64_ov <- llvm_verify bitcode "state.initChunk" [non_zero_mask_16_64_ov, init_mask4_ov] false
+    (init_chunk_spec {{ 64 : [8] }}) (w4_unint_bitwuzla ["nonZeroMask16", "initMask4"]);
 
 let init_state_spec = do {
     puzzle <- llvm_fresh_var "puzzle" (llvm_array 81 (llvm_int 8));
@@ -114,8 +232,10 @@ let init_state_spec = do {
     llvm_return (llvm_term {{ [result.0] }});
 };
 
-llvm_verify bitcode "state.initState" [apply_clue_ov] false
-    init_state_spec (w4_unint_bitwuzla ["initStep"]);
+llvm_verify bitcode "state.initState"
+    [apply_clue_batch_ov, init_chunk_0_ov, init_chunk_16_ov,
+     init_chunk_32_ov, init_chunk_48_ov, init_chunk_64_ov]
+    false init_state_spec (w4_unint_bitwuzla ["applyClueBatch", "initChunk"]);
 
 let has_contradiction_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
@@ -189,6 +309,15 @@ step_naked_single_ov <- llvm_verify bitcode "propagate.stepNakedSingle"
     [has_contradiction_ov, scan_naked_singles_ov, find_first_cell_ov, cell_candidates_ov, assign_cell_ov]
     false step_naked_single_spec
     (w4_unint_bitwuzla ["hasContradiction", "scanNakedSingles", "findFirstCell", "cellCandidates", "assignCell"]);
+
+let has_digit_house_contradiction_spec = do {
+    candidates <- llvm_fresh_var "candidates" band_vec_t;
+    llvm_execute_func [llvm_term candidates];
+    llvm_return (llvm_term {{ [hasDigitHouseContradiction candidates] }});
+};
+
+has_digit_house_contradiction_ov <- llvm_verify bitcode "kernels.hasDigitHouseContradiction" [] false
+    has_digit_house_contradiction_spec (w4_unint_bitwuzla []);
 
 let scan_hidden_singles_for_digit_spec = do {
     candidates <- llvm_fresh_var "candidates" band_vec_t;
@@ -400,12 +529,12 @@ let extract_band_spec band_val = do {
     llvm_points_to out_ptr (llvm_term {{ extractBand (candidates, assigned) band_val out }});
 };
 
-extract_band_0_ov <- llvm_verify bitcode "state.extractBand" [mask_to_digit_ov] false
-    (extract_band_spec {{ 0 : [8] }}) (w4_unint_bitwuzla ["maskToDigit"]);
-extract_band_1_ov <- llvm_verify bitcode "state.extractBand" [mask_to_digit_ov] false
-    (extract_band_spec {{ 1 : [8] }}) (w4_unint_bitwuzla ["maskToDigit"]);
-extract_band_2_ov <- llvm_verify bitcode "state.extractBand" [mask_to_digit_ov] false
-    (extract_band_spec {{ 2 : [8] }}) (w4_unint_bitwuzla ["maskToDigit"]);
+extract_band_0_ov <- llvm_verify bitcode "state.extractBand" [] false
+    (extract_band_spec {{ 0 : [8] }}) (w4_unint_bitwuzla []);
+extract_band_1_ov <- llvm_verify bitcode "state.extractBand" [] false
+    (extract_band_spec {{ 1 : [8] }}) (w4_unint_bitwuzla []);
+extract_band_2_ov <- llvm_verify bitcode "state.extractBand" [] false
+    (extract_band_spec {{ 2 : [8] }}) (w4_unint_bitwuzla []);
 
 let extract_solution_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);

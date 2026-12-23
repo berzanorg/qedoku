@@ -41,6 +41,19 @@ def colSinglesOf (candidates : BandVec) : BandVec :=
   let colBand := colUnique ||| (colUnique <<< 9) ||| (colUnique <<< 18)
   fun band => candidates band &&& colBand
 
+def hasDigitHouseContradiction (candidates : BandVec) : Bool :=
+  let r0 : BandVec := fun band => candidates band &&& rowBits
+  let r1 : BandVec := fun band => (candidates band >>> 9) &&& rowBits
+  let r2 : BandVec := fun band => (candidates band >>> 18) &&& rowBits
+  let bandOne : BandVec := fun band => r0 band ||| r1 band ||| r2 band
+  let colOne := bandOne ⟨0, by omega⟩ ||| bandOne ⟨1, by omega⟩ ||| bandOne ⟨2, by omega⟩
+  let bandZero (b : Fin 4) : Bool :=
+    r0 b == 0 || r1 b == 0 || r2 b == 0 ||
+    (candidates b &&& box0Bits) == 0 ||
+    (candidates b &&& box1Bits) == 0 ||
+    (candidates b &&& box2Bits) == 0
+  colOne != rowBits || bandZero ⟨0, by omega⟩ || bandZero ⟨1, by omega⟩ || bandZero ⟨2, by omega⟩
+
 def scanHiddenSinglesForDigit (candidates assigned : BandVec) : BandVec :=
   bandVecAnd (bandVecOr (bandVecOr (rowSinglesOf candidates) (boxSinglesOf candidates))
     (colSinglesOf candidates)) (bandVecAnd (bandVecNot assigned) allCellsMask)
@@ -488,6 +501,171 @@ private theorem colSingle_unique (puzzle solution : Grid) (state : State) (d : F
     cases hcolTwoFalse
   rw [← hsameCell]
   exact hrow
+
+theorem hasDigitHouseContradiction_false_of_fits (puzzle solution : Grid) (state : State) (d : Fin 9)
+    (hsol : ValidSolution puzzle solution) (hfits : SolutionFitsState solution state) :
+    hasDigitHouseContradiction (state.candidates d) = false := by
+  have hrowNe : ∀ (b : Fin 3) (rowInBand : Fin 3),
+      ((state.candidates d ⟨b.val, by omega⟩ >>> UInt32.ofNat (rowInBand.val * 9)) &&& rowBits) ≠ 0 := by
+    intro b rowInBand hzero
+    let r : Fin 9 := ⟨b.val * 3 + rowInBand.val, by omega⟩
+    obtain ⟨hr, _, hall⟩ := hsol.1 r
+    have hrNat : (UInt8.ofNat r.val).toNat = r.val := by rw [UInt8.toNat_ofNat']; omega
+    have hrEq : (⟨(UInt8.ofNat r.val).toNat, hr⟩ : Fin 9) = r := by ext; exact hrNat
+    rw [hrEq] at hall
+    obtain ⟨col, hcol⟩ := hall d
+    let solCell := rowIndex r col
+    obtain ⟨hsolRng, hsolCand⟩ := hfits solCell
+    have hsolDigit : (⟨(solution solCell).toNat - 1, by omega⟩ : Fin 9) = d := by
+      ext; dsimp only; rw [hcol, UInt8.toNat_ofNat']; omega
+    rw [hsolDigit] at hsolCand
+    have hband : cellBand solCell = ⟨b.val, by omega⟩ := by
+      ext; dsimp [cellBand, solCell, rowIndex, r]; omega
+    have hpos : cellBitPos solCell = rowInBand.val * 9 + col.val := by
+      dsimp [cellBitPos, solCell, rowIndex, r]; omega
+    unfold hasCellBit at hsolCand
+    rw [hband, hpos] at hsolCand
+    have hbit : (((state.candidates d ⟨b.val, by omega⟩ >>> UInt32.ofNat (rowInBand.val * 9)) &&& rowBits).toBitVec).getLsbD col.val = true := by
+      simp only [UInt32.toBitVec_and, BitVec.getLsbD_and, rowBits_getLsbD ⟨col.val, by omega⟩,
+        col.isLt, decide_true, Bool.and_true]
+      rcases rowInBand with ⟨rv, hrv⟩
+      have hrv012 : rv = 0 ∨ rv = 1 ∨ rv = 2 := by omega
+      rcases hrv012 with rfl | rfl | rfl
+      · simpa using hsolCand
+      · dsimp only; rw [show UInt32.ofNat (1 * 9) = (9 : UInt32) by decide, shiftRight9_getLsbD _ col]
+        simpa using hsolCand
+      · dsimp only; rw [show UInt32.ofNat (2 * 9) = (18 : UInt32) by decide, shiftRight18_getLsbD _ col]
+        simpa using hsolCand
+    rw [hzero] at hbit
+    simp at hbit
+  have hboxNe : ∀ (b : Fin 3) (boxInBand : Fin 3),
+      (state.candidates d ⟨b.val, by omega⟩ &&&
+        (if boxInBand.val == 0 then box0Bits else if boxInBand.val == 1 then box1Bits else box2Bits)) ≠ 0 := by
+    intro b boxInBand hzero
+    let box : Fin 9 := ⟨b.val * 3 + boxInBand.val, by omega⟩
+    obtain ⟨hb, _, hall⟩ := hsol.2.2.1 box
+    have hbNat : (UInt8.ofNat box.val).toNat = box.val := by rw [UInt8.toNat_ofNat']; omega
+    have hbEq : (⟨(UInt8.ofNat box.val).toNat, hb⟩ : Fin 9) = box := by ext; exact hbNat
+    rw [hbEq] at hall
+    obtain ⟨idx, hidx⟩ := hall d
+    let solCell := boxIndex box idx
+    obtain ⟨hsolRng, hsolCand⟩ := hfits solCell
+    have hsolDigit : (⟨(solution solCell).toNat - 1, by omega⟩ : Fin 9) = d := by
+      ext; dsimp only; rw [hidx, UInt8.toNat_ofNat']; omega
+    rw [hsolDigit] at hsolCand
+    have hband : cellBand solCell = ⟨b.val, by omega⟩ := by
+      ext; dsimp [cellBand, solCell, boxIndex, box]; omega
+    have hpos : cellBitPos solCell = (idx.val / 3) * 9 + boxInBand.val * 3 + (idx.val % 3) := by
+      dsimp [cellBitPos, solCell, boxIndex, box]; omega
+    have hposLt : cellBitPos solCell < 32 := by unfold cellBitPos; omega
+    unfold hasCellBit at hsolCand
+    rw [hband] at hsolCand
+    have hbit : ((state.candidates d ⟨b.val, by omega⟩ &&&
+        (if boxInBand.val == 0 then box0Bits else if boxInBand.val == 1 then box1Bits else box2Bits)).toBitVec).getLsbD (cellBitPos solCell) = true := by
+      simp only [UInt32.toBitVec_and, BitVec.getLsbD_and, hsolCand, Bool.true_and]
+      rcases boxInBand with ⟨bv, hbv⟩
+      have hbv012 : bv = 0 ∨ bv = 1 ∨ bv = 2 := by omega
+      rcases hbv012 with rfl | rfl | rfl
+      · simp only [beq_self_eq_true, ↓reduceIte, box0Bits_getLsbD ⟨cellBitPos solCell, hposLt⟩]
+        simp only [decide_eq_true_eq]; dsimp only at hpos; rw [hpos]; omega
+      · simp only [beq_iff_eq, show (1 : Nat) ≠ 0 by omega, ↓reduceIte, box1Bits_getLsbD ⟨cellBitPos solCell, hposLt⟩]
+        simp only [decide_eq_true_eq]; dsimp only at hpos; rw [hpos]; omega
+      · simp only [beq_iff_eq, show (2 : Nat) ≠ 0 by omega, show (2 : Nat) ≠ 1 by omega, ↓reduceIte,
+          box2Bits_getLsbD ⟨cellBitPos solCell, hposLt⟩]
+        simp only [decide_eq_true_eq]; dsimp only at hpos; rw [hpos]; omega
+    rw [hzero] at hbit
+    simp at hbit
+  have hcolEq :
+      ((state.candidates d ⟨0, by omega⟩ &&& rowBits) |||
+       ((state.candidates d ⟨0, by omega⟩ >>> 9) &&& rowBits) |||
+       ((state.candidates d ⟨0, by omega⟩ >>> 18) &&& rowBits) |||
+       ((state.candidates d ⟨1, by omega⟩ &&& rowBits) |||
+        ((state.candidates d ⟨1, by omega⟩ >>> 9) &&& rowBits) |||
+        ((state.candidates d ⟨1, by omega⟩ >>> 18) &&& rowBits)) |||
+       ((state.candidates d ⟨2, by omega⟩ &&& rowBits) |||
+        ((state.candidates d ⟨2, by omega⟩ >>> 9) &&& rowBits) |||
+        ((state.candidates d ⟨2, by omega⟩ >>> 18) &&& rowBits))) = rowBits := by
+    apply UInt32.eq_of_toBitVec_eq
+    apply BitVec.eq_of_getLsbD_eq
+    intro k hkLt
+    let kf : Fin 32 := ⟨k, hkLt⟩
+    by_cases hk : k < 9
+    · have hrb : rowBits.toBitVec.getLsbD k = true := by
+        have := rowBits_getLsbD kf; simpa [kf, hk] using this
+      rw [hrb]
+      let col : Fin 9 := ⟨k, hk⟩
+      obtain ⟨hc, _, hall⟩ := hsol.2.1 col
+      have hcNat : (UInt8.ofNat col.val).toNat = col.val := by rw [UInt8.toNat_ofNat']; omega
+      have hcEq : (⟨(UInt8.ofNat col.val).toNat, hc⟩ : Fin 9) = col := by ext; exact hcNat
+      rw [hcEq] at hall
+      obtain ⟨r, hr⟩ := hall d
+      let solCell := columnIndex col r
+      obtain ⟨hsolRng, hsolCand⟩ := hfits solCell
+      have hsolDigit : (⟨(solution solCell).toNat - 1, by omega⟩ : Fin 9) = d := by
+        ext; dsimp only; rw [hr, UInt8.toNat_ofNat']; omega
+      rw [hsolDigit] at hsolCand
+      unfold hasCellBit at hsolCand
+      have hbandVal : (cellBand solCell).val = r.val / 3 := by dsimp [cellBand, solCell, columnIndex]; omega
+      have hposVal : cellBitPos solCell = (r.val % 3) * 9 + k := by
+        dsimp [cellBitPos, solCell, columnIndex, col]; omega
+      simp only [UInt32.toBitVec_or, BitVec.getLsbD_or, UInt32.toBitVec_and, BitVec.getLsbD_and,
+        hrb, Bool.and_true, Bool.or_eq_true]
+      have hdiv : r.val / 3 = 0 ∨ r.val / 3 = 1 ∨ r.val / 3 = 2 := by omega
+      have hmod : r.val % 3 = 0 ∨ r.val % 3 = 1 ∨ r.val % 3 = 2 := by omega
+      rw [hposVal] at hsolCand
+      rcases hdiv with hd0 | hd1 | hd2 <;> rcases hmod with hm0 | hm1 | hm2
+      · have hb : cellBand solCell = ⟨0, by omega⟩ := by ext; exact hbandVal.trans hd0
+        rw [hb, hm0] at hsolCand; left; left; left; left; simpa using hsolCand
+      · have hb : cellBand solCell = ⟨0, by omega⟩ := by ext; exact hbandVal.trans hd0
+        rw [hb, hm1] at hsolCand; left; left; left; right
+        rw [show k = col.val from rfl, shiftRight9_getLsbD]; simpa [col] using hsolCand
+      · have hb : cellBand solCell = ⟨0, by omega⟩ := by ext; exact hbandVal.trans hd0
+        rw [hb, hm2] at hsolCand; left; left; right
+        rw [show k = col.val from rfl, shiftRight18_getLsbD]; simpa [col] using hsolCand
+      · have hb : cellBand solCell = ⟨1, by omega⟩ := by ext; exact hbandVal.trans hd1
+        rw [hb, hm0] at hsolCand; left; right; left; left; simpa using hsolCand
+      · have hb : cellBand solCell = ⟨1, by omega⟩ := by ext; exact hbandVal.trans hd1
+        rw [hb, hm1] at hsolCand; left; right; left; right
+        rw [show k = col.val from rfl, shiftRight9_getLsbD]; simpa [col] using hsolCand
+      · have hb : cellBand solCell = ⟨1, by omega⟩ := by ext; exact hbandVal.trans hd1
+        rw [hb, hm2] at hsolCand; left; right; right
+        rw [show k = col.val from rfl, shiftRight18_getLsbD]; simpa [col] using hsolCand
+      · have hb : cellBand solCell = ⟨2, by omega⟩ := by ext; exact hbandVal.trans hd2
+        rw [hb, hm0] at hsolCand; right; left; left; simpa using hsolCand
+      · have hb : cellBand solCell = ⟨2, by omega⟩ := by ext; exact hbandVal.trans hd2
+        rw [hb, hm1] at hsolCand; right; left; right
+        rw [show k = col.val from rfl, shiftRight9_getLsbD]; simpa [col] using hsolCand
+      · have hb : cellBand solCell = ⟨2, by omega⟩ := by ext; exact hbandVal.trans hd2
+        rw [hb, hm2] at hsolCand; right; right
+        rw [show k = col.val from rfl, shiftRight18_getLsbD]; simpa [col] using hsolCand
+    · have hrb : rowBits.toBitVec.getLsbD k = false := by
+        have := rowBits_getLsbD kf; simpa [kf, hk] using this
+      simp only [UInt32.toBitVec_or, BitVec.getLsbD_or, UInt32.toBitVec_and, BitVec.getLsbD_and,
+        hrb, Bool.and_false, Bool.or_self]
+  unfold hasDigitHouseContradiction
+  simp only [Bool.or_eq_false_iff, bne_eq_false_iff_eq, beq_eq_false_iff_ne]
+  refine ⟨⟨⟨hcolEq, ?_⟩, ?_⟩, ?_⟩
+  · refine ⟨⟨⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩
+    · simpa using hrowNe ⟨0, by omega⟩ ⟨0, by omega⟩
+    · simpa using hrowNe ⟨0, by omega⟩ ⟨1, by omega⟩
+    · simpa using hrowNe ⟨0, by omega⟩ ⟨2, by omega⟩
+    · simpa using hboxNe ⟨0, by omega⟩ ⟨0, by omega⟩
+    · simpa using hboxNe ⟨0, by omega⟩ ⟨1, by omega⟩
+    · simpa using hboxNe ⟨0, by omega⟩ ⟨2, by omega⟩
+  · refine ⟨⟨⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩
+    · simpa using hrowNe ⟨1, by omega⟩ ⟨0, by omega⟩
+    · simpa using hrowNe ⟨1, by omega⟩ ⟨1, by omega⟩
+    · simpa using hrowNe ⟨1, by omega⟩ ⟨2, by omega⟩
+    · simpa using hboxNe ⟨1, by omega⟩ ⟨0, by omega⟩
+    · simpa using hboxNe ⟨1, by omega⟩ ⟨1, by omega⟩
+    · simpa using hboxNe ⟨1, by omega⟩ ⟨2, by omega⟩
+  · refine ⟨⟨⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩
+    · simpa using hrowNe ⟨2, by omega⟩ ⟨0, by omega⟩
+    · simpa using hrowNe ⟨2, by omega⟩ ⟨1, by omega⟩
+    · simpa using hrowNe ⟨2, by omega⟩ ⟨2, by omega⟩
+    · simpa using hboxNe ⟨2, by omega⟩ ⟨0, by omega⟩
+    · simpa using hboxNe ⟨2, by omega⟩ ⟨1, by omega⟩
+    · simpa using hboxNe ⟨2, by omega⟩ ⟨2, by omega⟩
 
 theorem scanHiddenSinglesForDigit_unique (puzzle solution : Grid) (state : State) (d : Fin 9)
     (cell : Fin 81) (hsol : ValidSolution puzzle solution) (hfits : SolutionFitsState solution state)

@@ -59,24 +59,111 @@ pub fn assignCell(state: *State, cell: u8, digit: u8) callconv(.c) bool {
     );
 }
 
-fn applyClue(ok: bool, state: *State, cell: u8, clue: u8) callconv(.c) bool {
+fn applyClueBatch(
+    ok: bool,
+    candidates: *[side_length][4]u32,
+    placed: *[side_length][4]u32,
+    cell: u8,
+    clue: u8,
+) callconv(.c) bool {
     if (!ok) return false;
     if (clue == 0) return true;
-    return assignCell(state, cell, clue);
+    if (clue > side_length or cell >= cell_count) return false;
+    const d: usize = clue - 1;
+    const cell_vec: BandVec = cell_masks[cell];
+    const cur: BandVec = candidates[d];
+    const masked = cur & cell_vec;
+    if ((masked[0] | masked[1] | masked[2]) == 0) return false;
+    candidates[d] = cur & @as(BandVec, peer_clear_masks[cell]);
+    placed[d] = @as(BandVec, placed[d]) | cell_vec;
+    return true;
+}
+
+fn stepInitMask4(
+    mask_ptr: *u8,
+    ok: *u8,
+    candidates: *[side_length][4]u32,
+    placed: *[side_length][4]u32,
+    puzzle: *const Grid,
+    base: u8,
+) callconv(.c) bool {
+    const mask = mask_ptr.* & 0x0F;
+    if (mask == 0 or ok.* == 0 or base > cell_count - 4) return false;
+    const offset: u3 = @intCast(@ctz(mask));
+    mask_ptr.* = mask & (mask - 1);
+    const cell: u8 = base + offset;
+    if (!applyClueBatch(true, candidates, placed, cell, puzzle[cell])) {
+        ok.* = 0;
+        return false;
+    }
+    return true;
+}
+
+fn nonZeroMask16(puzzle: *const Grid, base: u8) callconv(.c) u16 {
+    if (base > cell_count - 16) return 0;
+    const zero16: @Vector(16, u8) = @splat(0);
+    const v: @Vector(16, u8) = puzzle[base..][0..16].*;
+    return @bitCast(v != zero16);
+}
+
+fn initMask4(
+    ok: bool,
+    candidates: *[side_length][4]u32,
+    placed: *[side_length][4]u32,
+    puzzle: *const Grid,
+    base: u8,
+    mask: u8,
+) callconv(.c) bool {
+    var active = mask & 0x0F;
+    if (!ok or active == 0 or base > cell_count - 4) return ok;
+    var ok_byte: u8 = 1;
+    for (0..4) |_| {
+        if (!stepInitMask4(&active, &ok_byte, candidates, placed, puzzle, base)) break;
+    }
+    return ok_byte != 0;
+}
+
+fn initChunk(
+    ok: bool,
+    candidates: *[side_length][4]u32,
+    placed: *[side_length][4]u32,
+    puzzle: *const Grid,
+    base: u8,
+) callconv(.c) bool {
+    if (!ok or base > cell_count - 16) return ok;
+    const active = nonZeroMask16(puzzle, base);
+    if (active == 0) return true;
+    var cur_ok = initMask4(true, candidates, placed, puzzle, base, @truncate(active));
+    cur_ok = initMask4(cur_ok, candidates, placed, puzzle, base + 4, @truncate(active >> 4));
+    cur_ok = initMask4(cur_ok, candidates, placed, puzzle, base + 8, @truncate(active >> 8));
+    return initMask4(cur_ok, candidates, placed, puzzle, base + 12, @truncate(active >> 12));
 }
 
 /// Initializes `out` from `puzzle`, returning `false` on an invalid clue or immediate contradiction.
 pub fn initState(puzzle: *const Grid, out: *State) callconv(.c) bool {
-    var local: State = .{
-        .candidates = @splat(@as([4]u32, all_cells_mask)),
-        .assigned = @splat(0),
-    };
-
+    var candidates: [side_length][4]u32 align(16) = @splat(@as([4]u32, all_cells_mask));
+    var placed: [side_length][4]u32 align(16) = @splat(@splat(0));
     var ok = true;
-    for (0..cell_count) |cell| {
-        ok = applyClue(ok, &local, @intCast(cell), puzzle[cell]);
-    }
 
+    ok = initChunk(ok, &candidates, &placed, puzzle, 0);
+    ok = initChunk(ok, &candidates, &placed, puzzle, 16);
+    ok = initChunk(ok, &candidates, &placed, puzzle, 32);
+    ok = initChunk(ok, &candidates, &placed, puzzle, 48);
+    ok = initChunk(ok, &candidates, &placed, puzzle, 64);
+    ok = applyClueBatch(ok, &candidates, &placed, 80, puzzle[80]);
+
+    var assigned: BandVec = @splat(0);
+    inline for (0..side_length) |d| {
+        assigned |= @as(BandVec, placed[d]);
+    }
+    const unassigned = ~assigned;
+    var local: State = .{
+        .candidates = undefined,
+        .assigned = assigned,
+    };
+    inline for (0..side_length) |d| {
+        local.candidates[d] = (@as(BandVec, candidates[d]) & unassigned) | @as(BandVec, placed[d]);
+    }
     out.* = local;
     return ok;
 }
@@ -95,18 +182,22 @@ fn extractBand(state: *const State, band: u8, out: *Grid) callconv(.c) void {
     if (band >= 3) return;
     const band_index: usize = band;
     const band_start: usize = band_index * band_cell_count;
-    var band_candidates: [side_length]u32 = undefined;
-    inline for (0..side_length) |d| {
-        band_candidates[d] = state.candidates[d][band_index];
+    var lo: @Vector(16, u8) = @splat(0);
+    var hi: @Vector(16, u8) = @splat(0);
+    var d: usize = side_length;
+    while (d > 0) {
+        d -= 1;
+        const mask = state.candidates[d][band_index] & kernels.all_band_cells;
+        const digit_vec: @Vector(16, u8) = @splat(@intCast(d + 1));
+        const lo_bits: @Vector(16, bool) = @bitCast(@as(u16, @truncate(mask)));
+        const hi_bits: @Vector(16, bool) = @bitCast(@as(u16, @truncate(mask >> 16)));
+        lo = @select(u8, lo_bits, digit_vec, lo);
+        hi = @select(u8, hi_bits, digit_vec, hi);
     }
-    for (0..band_cell_count) |bit| {
-        var mask: u16 = 0;
-        inline for (0..side_length) |d| {
-            mask |= @as(u16, @intCast(band_candidates[d] & 1)) << @intCast(d);
-            band_candidates[d] >>= 1;
-        }
-        out[band_start + bit] = maskToDigit(mask);
-    }
+    const lo_arr: [16]u8 = lo;
+    const hi_arr: [16]u8 = hi;
+    out[band_start..][0..16].* = lo_arr;
+    out[band_start + 16 ..][0..11].* = hi_arr[0..11].*;
 }
 
 /// Extracts each cell's lowest candidate digit (1 through 9, or `0` if empty) into `out`.

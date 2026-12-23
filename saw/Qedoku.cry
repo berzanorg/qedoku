@@ -118,15 +118,75 @@ assignCell (candidates, assigned) cell digit =
         | d <- [0..8]
         ]
 
-initStep : (Bit, State) -> ([8], [8]) -> (Bit, State)
-initStep (ok, state) (cell, clue) =
-    if ~ok then (False, state)
-    else if clue == 0 then (True, state)
-    else assignCell state cell clue
+applyClueBatch : (Bit, [9]BandVec, [9]BandVec) -> ([8], [8]) -> (Bit, [9]BandVec, [9]BandVec)
+applyClueBatch (ok, candidates, placed) (cell, clue) =
+    if ~ok then (False, candidates, placed)
+    else if clue == 0 then (True, candidates, placed)
+    else if (cell >= 81) || ~(isValidDigit clue) then (False, candidates, placed)
+    else if ~(vecNonZero ((candidates @ d) && mask)) then (False, candidates, placed)
+    else (True, nextCands, nextPlaced)
+  where
+    d = clue - 1
+    mask = cellMask cell
+    peers = peerClearMask cell
+    nextCands = [ if i == d then (candidates @ i) && peers else candidates @ i | i <- [0..8] ]
+    nextPlaced = [ if i == d then (placed @ i) || mask else placed @ i | i <- [0..8] ]
+
+ctz8 : [8] -> [8]
+ctz8 x =
+    foldl (\acc i -> if ((x >> i) && 1) != 0 then i else acc) 8 [7, 6 .. 0]
+
+stepInitMask4 : ([8], [8], [9]BandVec, [9]BandVec) -> Grid -> [8] -> (Bit, [8], [8], [9]BandVec, [9]BandVec)
+stepInitMask4 (nz, ok, candidates, placed) puzzle base =
+    if (m == 0) || (ok == 0) || (base > 77) then (False, nz, ok, candidates, placed)
+    else if nextOk then (True, nextNz, ok, nextCands, nextPlaced)
+    else (False, nextNz, 0, nextCands, nextPlaced)
+  where
+    m = nz && 0x0f
+    off = ctz8 m
+    nextNz = m && (m - 1)
+    cell = base + off
+    (nextOk, nextCands, nextPlaced) = applyClueBatch (True, candidates, placed) (cell, puzzle @ cell)
+
+nonZeroMask16 : Grid -> [8] -> [16]
+nonZeroMask16 puzzle base =
+    if base > 65 then 0
+    else foldl (||) (0 : [16]) [ if (puzzle @ (base + i)) != 0 then (1 : [16]) << i else 0 | i <- [0..15] ]
+
+initMask4 : (Bit, [9]BandVec, [9]BandVec) -> Grid -> [8] -> [8] -> (Bit, [9]BandVec, [9]BandVec)
+initMask4 (ok, candidates, placed) puzzle base mask =
+    if ~ok || (active == 0) || (base > 77) then (ok, candidates, placed)
+    else (finalOk != 0, finalCands, finalPlaced)
+  where
+    active = mask && 0x0f
+    step (cont, curMask, curOk, curCands, curPlaced) _ =
+        if ~cont then (False, curMask, curOk, curCands, curPlaced)
+        else stepInitMask4 (curMask, curOk, curCands, curPlaced) puzzle base
+    (_, _, finalOk, finalCands, finalPlaced) = foldl step (True, active, 1, candidates, placed) ([0..3] : [4][8])
+
+initChunk : (Bit, [9]BandVec, [9]BandVec) -> Grid -> [8] -> (Bit, [9]BandVec, [9]BandVec)
+initChunk (ok, candidates, placed) puzzle base =
+    if ~ok || (base > 65) then (ok, candidates, placed)
+    else if nz == 0 then (True, candidates, placed)
+    else initMask4 (ok2, c2, p2) puzzle (base + 12) (drop (nz >> 12) : [8])
+  where
+    nz = nonZeroMask16 puzzle base
+    (ok0, c0, p0) = initMask4 (True, candidates, placed) puzzle base (drop nz : [8])
+    (ok1, c1, p1) = initMask4 (ok0, c0, p0) puzzle (base + 4) (drop (nz >> 4) : [8])
+    (ok2, c2, p2) = initMask4 (ok1, c1, p1) puzzle (base + 8) (drop (nz >> 8) : [8])
 
 initState : Grid -> (Bit, State)
 initState puzzle =
-    foldl initStep (True, initialState) [ (cell, puzzle @ cell) | cell <- [0..80] ]
+    (ok5, (finalCands, assigned))
+  where
+    (ok0, c0, p0) = initChunk (True, repeat allCellsMask, repeat zeroBandVec) puzzle 0
+    (ok1, c1, p1) = initChunk (ok0, c0, p0) puzzle 16
+    (ok2, c2, p2) = initChunk (ok1, c1, p1) puzzle 32
+    (ok3, c3, p3) = initChunk (ok2, c2, p2) puzzle 48
+    (ok4, c4, p4) = initChunk (ok3, c3, p3) puzzle 64
+    (ok5, c5, p5) = applyClueBatch (ok4, c4, p4) (80, puzzle @ 80)
+    assigned = foldl (||) zeroBandVec p5
+    finalCands = [ ((c5 @ d) && (~assigned)) || (p5 @ d) | d <- [0..8] ]
 
 scanStep : (BandVec, BandVec, BandVec) -> BandVec -> (BandVec, BandVec, BandVec)
 scanStep (one, two, three) c =
@@ -221,6 +281,22 @@ box2Bits = box0Bits << 6
 
 keepSingleBit : BandVec -> BandVec
 keepSingleBit v = [ if (w && (w - 1)) == 0 then w else 0 | w <- v ]
+
+hasDigitHouseContradiction : BandVec -> Bit
+hasDigitHouseContradiction candidates =
+    (colOne != rowBits) ||
+    or [ ((r0 @ b) == 0) || ((r1 @ b) == 0) || ((r2 @ b) == 0) ||
+         (((candidates @ b) && box0Bits) == 0) ||
+         (((candidates @ b) && box1Bits) == 0) ||
+         (((candidates @ b) && box2Bits) == 0)
+       | b <- [0..2]
+       ]
+  where
+    r0 = [ w && rowBits | w <- candidates ]
+    r1 = [ (w >> 9) && rowBits | w <- candidates ]
+    r2 = [ (w >> 18) && rowBits | w <- candidates ]
+    bandOne = r0 || r1 || r2
+    colOne = (bandOne @ 0) || (bandOne @ 1) || (bandOne @ 2)
 
 scanHiddenSinglesForDigit : BandVec -> BandVec -> BandVec
 scanHiddenSinglesForDigit candidates assigned =
