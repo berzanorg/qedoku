@@ -114,4 +114,80 @@ pub fn build(b: *std.Build) void {
     validate_cmd.addFileArg(kernels_optimized_compat_ir);
     const validate_step = b.step("validate", "Validate LLVM IR optimizations");
     validate_step.dependOn(&validate_cmd.step);
+
+    const compare = b.option(bool, "compare", "Include other solvers in benchmarks") orelse false;
+    const is_x86_64 = target.result.cpu.arch == .x86_64;
+    const bench_opts = b.addOptions();
+    bench_opts.addOption(bool, "compare", compare);
+    bench_opts.addOption(bool, "compare_x86", compare and is_x86_64);
+
+    const bench_mod = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+    });
+
+    const bench_exe = b.addExecutable(.{
+        .name = "qedoku-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/bench.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            .imports = &.{
+                .{ .name = "qedoku", .module = bench_mod },
+                .{ .name = "bench_options", .module = bench_opts.createModule() },
+            },
+        }),
+    });
+
+    if (compare) {
+        if (b.lazyDependency("tdoku", .{})) |tdoku| {
+            bench_exe.root_module.link_libc = true;
+            bench_exe.root_module.link_libcpp = true;
+            bench_exe.root_module.addIncludePath(tdoku.path("tdoku-master/other/jsolve"));
+            bench_exe.root_module.addCSourceFile(.{
+                .file = tdoku.path("tdoku-master/other/jsolve/JSolve.c"),
+                .flags = &.{"-O3"},
+            });
+            bench_exe.root_module.addCSourceFile(.{
+                .file = tdoku.path("tdoku-master/other/kudoku/kudoku.c"),
+                .flags = &.{"-O3"},
+            });
+            bench_exe.root_module.addIncludePath(tdoku.path("tdoku-master/other/fsss"));
+            if (is_x86_64) {
+                bench_exe.root_module.addCSourceFiles(.{
+                    .root = tdoku.path("tdoku-master/src"),
+                    .files = &.{ "solver_dpll_triad_simd.cc", "util.cc" },
+                    .flags = &.{ "-O3", "-std=c++17", "-mavx2", "-mpopcnt" },
+                });
+                if (b.lazyDependency("fsss2", .{})) |fsss2| {
+                    bench_exe.root_module.addIncludePath(fsss2.path("fsss2-master"));
+                    bench_exe.root_module.addCSourceFiles(.{
+                        .root = fsss2.path("fsss2-master"),
+                        .files = &.{ "fsss2.cpp", "t_128.cpp" },
+                        .flags = &.{ "-O3", "-std=c++14", "-msse4.2", "-mavx" },
+                    });
+                    bench_exe.root_module.addCSourceFile(.{
+                        .file = b.path("bench/shims.cpp"),
+                        .flags = &.{ "-O3", "-std=c++14", "-DBENCH_HAS_FSSS2" },
+                    });
+                }
+            } else {
+                bench_exe.root_module.addCSourceFile(.{
+                    .file = b.path("bench/shims.cpp"),
+                    .flags = &.{ "-O3", "-std=c++14" },
+                });
+            }
+        }
+    }
+
+    const bench_step = b.step("bench", "Run or install solver benchmarks");
+    if (target.query.isNative()) {
+        const run_bench_cmd = b.addRunArtifact(bench_exe);
+        run_bench_cmd.addPassthruArgs();
+        bench_step.dependOn(&run_bench_cmd.step);
+    } else {
+        const install_bench = b.addInstallArtifact(bench_exe, .{});
+        bench_step.dependOn(&install_bench.step);
+    }
 }

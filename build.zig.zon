@@ -3,7 +3,18 @@
     .version = "0.0.0",
     .fingerprint = 0x71c75c6c7fab5e1c, // Changing this has security and trust implications.
     .minimum_zig_version = "0.17.1",
-    .dependencies = .{},
+    .dependencies = .{
+        .tdoku = .{
+            .url = "https://github.com/t-dillon/tdoku/archive/refs/heads/master.tar.gz",
+            .hash = "N-V-__8AAOk9lAT7SrobfQ9-xJs4U5OY1AXlioQyzHhQZMaJ",
+            .lazy = true,
+        },
+        .fsss2 = .{
+            .url = "https://github.com/dobrichev/fsss2/archive/refs/heads/master.tar.gz",
+            .hash = "N-V-__8AAFeiAQCOicEpjD3aC4MQ-JlE_utH4ST05a9JWR2q",
+            .lazy = true,
+        },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",

@@ -54,10 +54,11 @@
           settings = {
             on-unmatched = "fatal";
             excludes = [
-              # Cryptol, Lean 4, and SAW do not have formatters.
+              # Cryptol, Lean 4, SAW, and benchmark shims do not have formatters.
               "*.cry"
               "*.lean"
               "*.saw"
+              "bench/shims.cpp"
               ".gitignore"
               "flake.lock"
               "lean/lake-manifest.json"
