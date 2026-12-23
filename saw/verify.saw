@@ -482,10 +482,10 @@ let select_branch_cell_spec = do {
 };
 
 select_branch_cell_ov <- llvm_verify bitcode "search.selectBranchCell"
-    [scan_min_candidates_ov, find_first_cell_ov,
+    [scan_bivalue_ov, scan_min_candidates_ov, find_first_cell_ov,
      step_select_branch_cell_band_0_ov, step_select_branch_cell_band_1_ov, step_select_branch_cell_band_2_ov]
     false select_branch_cell_spec
-    (w4_unint_bitwuzla ["scanMinCandidates", "findFirstCell", "stepSelectBranchCellBand"]);
+    (w4_unint_bitwuzla ["scanBivalue", "scanMinCandidates", "findFirstCell", "stepSelectBranchCellBand"]);
 
 let mask_to_digit_spec = do {
     mask <- llvm_fresh_var "mask" (llvm_int 16);

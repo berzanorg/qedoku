@@ -527,7 +527,8 @@ selectBranchCell (candidates, assigned) =
     else if total == 1 then first
     else best2
   where
-    minMask = scanMinCandidates (candidates, assigned)
+    bivalue = scanBivalue (candidates, assigned)
+    minMask = if vecNonZero (bivalue && allCellsMask) then bivalue else scanMinCandidates (candidates, assigned)
     first = findFirstCell minMask
     b0 = (minMask @ 0) && allBandCells
     b1 = (minMask @ 1) && allBandCells

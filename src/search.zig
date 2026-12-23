@@ -18,6 +18,20 @@ pub const Frame = extern struct {
     cell: u8,
 };
 
+inline fn hasAnyBit(mask: BandVec) bool {
+    const words: @Vector(2, u64) = @bitCast(mask);
+    return (words[0] | words[1]) != 0;
+}
+
+inline fn countBits(mask: BandVec) u8 {
+    const words: @Vector(2, u64) = @bitCast(mask);
+    return @as(u8, @popCount(words[0])) + @popCount(words[1]);
+}
+
+inline fn allCellsAssigned(state: *const State) bool {
+    return (state.assigned[0] & state.assigned[1] & state.assigned[2] & all_band_cells) == all_band_cells;
+}
+
 fn stepSelectBranchCellBand(
     mask: *u32,
     best_cell: *u8,
@@ -33,7 +47,7 @@ fn stepSelectBranchCellBand(
     const cell: u8 = band_start + bit;
 
     const peers = unassigned & ~@as(BandVec, state_mod.peer_clear_masks[cell]);
-    const score: u8 = @intCast(@as(u32, @popCount(peers[0])) + @popCount(peers[1]) + @popCount(peers[2]));
+    const score = countBits(peers);
     if (score > best_score.*) {
         best_score.* = score;
         best_cell.* = cell;
@@ -43,14 +57,15 @@ fn stepSelectBranchCellBand(
 
 /// Selects an unassigned cell with the fewest remaining candidates, tie-breaking by unassigned peers.
 pub fn selectBranchCell(state: *const State) callconv(.c) u8 {
-    const min_mask = kernels.scanMinCandidates(state);
+    const bivalue = kernels.scanBivalue(state);
+    const min_mask = if (hasAnyBit(bivalue & all_cells_mask))
+        bivalue
+    else
+        kernels.scanMinCandidates(state);
     const first = kernels.findFirstCell(min_mask);
     if (first == cell_count) return cell_count;
 
-    const b0 = min_mask[0] & all_band_cells;
-    const b1 = min_mask[1] & all_band_cells;
-    const b2 = min_mask[2] & all_band_cells;
-    if ((@as(u32, @popCount(b0)) + @popCount(b1) + @popCount(b2)) == 1) return first;
+    if (countBits(min_mask & all_cells_mask) == 1) return first;
 
     const assigned: BandVec = state.assigned;
     const unassigned = ~assigned & all_cells_mask;
@@ -101,7 +116,7 @@ pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
     if (!state_mod.initState(puzzle, &stack[0].state)) return 0;
     if (!propagate_mod.propagate(&stack[0].state)) return 0;
 
-    if (!initFrame(&stack[0])) {
+    if (allCellsAssigned(&stack[0].state) or !initFrame(&stack[0])) {
         state_mod.extractSolution(&stack[0].state, out);
         return 1;
     }
@@ -111,19 +126,35 @@ pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
     var count: u8 = 0;
 
     while (depth > 0) {
-        if (!nextBranch(&stack[depth - 1], &stack[depth].state)) {
+        const parent = &stack[depth - 1];
+        const remaining = parent.remaining;
+        if (remaining == 0) {
             depth -= 1;
             continue;
         }
-        if (!propagate_mod.propagateWithDirty(&stack[depth].state, frame_dirty[depth - 1])) continue;
-        if (!initFrame(&stack[depth])) {
-            if (count == 0) state_mod.extractSolution(&stack[depth].state, out);
-            count += 1;
-            if (count >= limit) return count;
+        const digit_index: usize = @ctz(remaining);
+        const next_remaining = remaining & (remaining - 1);
+        parent.remaining = next_remaining;
+        const cell: usize = parent.cell;
+        const dirty = frame_dirty[depth - 1];
+
+        // Overwrite the parent frame in place on its final branch to avoid extra copies.
+        const is_last_branch = next_remaining == 0;
+        const target_index = if (is_last_branch) depth - 1 else depth;
+        const target = &stack[target_index];
+        if (!propagate_mod.propagateAfterAssign(&parent.state, &target.state, cell, digit_index, dirty)) {
+            if (is_last_branch) depth -= 1;
             continue;
         }
-        frame_dirty[depth] = stack[depth].remaining;
-        depth += 1;
+        if (allCellsAssigned(&target.state) or !initFrame(target)) {
+            if (count == 0) state_mod.extractSolution(&target.state, out);
+            count += 1;
+            if (count >= limit) return count;
+            if (is_last_branch) depth -= 1;
+            continue;
+        }
+        frame_dirty[target_index] = target.remaining;
+        depth = target_index + 1;
     }
 
     return count;
