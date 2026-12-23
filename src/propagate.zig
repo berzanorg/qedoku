@@ -111,47 +111,9 @@ pub fn stepPropagate(state: *State) callconv(.c) StepStatus {
     return stepBoxLine(state);
 }
 
-// Naked singles already have 0 in every other digit's bitboard, so only digit_index changes.
-inline fn assignNakedSingleLocal(
-    candidates: *[side_length]BandVec,
-    assigned: *BandVec,
-    cell: usize,
-    digit_index: usize,
-) u16 {
-    const cell_vec: BandVec = state_mod.cell_masks[cell];
-    const peer_clear_vec: BandVec = state_mod.peer_clear_masks[cell];
-    inline for (0..side_length) |d| {
-        if (d == digit_index) {
-            candidates[d] = (candidates[d] & peer_clear_vec) | cell_vec;
-        }
-    }
-    assigned.* |= cell_vec;
-    return @as(u16, 1) << @intCast(digit_index);
-}
-
-inline fn assignCellLocal(
-    candidates: *[side_length]BandVec,
-    assigned: *BandVec,
-    cell: usize,
-    digit_index: usize,
-) u16 {
-    const cell_vec: BandVec = state_mod.cell_masks[cell];
-    const peer_clear_vec: BandVec = state_mod.peer_clear_masks[cell];
-    const clear_cell = ~cell_vec;
-    var dirty: u16 = @as(u16, 1) << @intCast(digit_index);
-    inline for (0..side_length) |d| {
-        if (d == digit_index) {
-            candidates[d] = (candidates[d] & peer_clear_vec) | cell_vec;
-        } else {
-            const prev = candidates[d];
-            const next = prev & clear_cell;
-            const changed = ((prev[0] ^ next[0]) | (prev[1] ^ next[1]) | (prev[2] ^ next[2])) != 0;
-            if (changed) dirty |= @as(u16, 1) << @intCast(d);
-            candidates[d] = next;
-        }
-    }
-    assigned.* |= cell_vec;
-    return dirty;
+inline fn hasAnyBit(v: BandVec) bool {
+    const words: @Vector(2, u64) = @bitCast(v);
+    return (words[0] | words[1]) != 0;
 }
 
 inline fn drainNakedSingles(
@@ -160,44 +122,90 @@ inline fn drainNakedSingles(
     hidden_dirty: *u16,
     box_dirty: *u16,
 ) StepStatus {
-    var one: BandVec = @splat(0);
-    var two: BandVec = @splat(0);
-    inline for (0..side_length) |d| {
-        two |= one & candidates[d];
-        one |= candidates[d];
-    }
+    // Pairwise tree reduction halves the critical-path latency of one/two.
+    const o01 = candidates[0] | candidates[1];
+    const t01 = candidates[0] & candidates[1];
+    const o23 = candidates[2] | candidates[3];
+    const t23 = candidates[2] & candidates[3];
+    const o45 = candidates[4] | candidates[5];
+    const t45 = candidates[4] & candidates[5];
+    const o67 = candidates[6] | candidates[7];
+    const t67 = candidates[6] & candidates[7];
+
+    const o03 = o01 | o23;
+    const t03 = t01 | t23 | (o01 & o23);
+    const o47 = o45 | o67;
+    const t47 = t45 | t67 | (o45 & o67);
+
+    const o07 = o03 | o47;
+    const t07 = t03 | t47 | (o03 & o47);
+
+    const one = o07 | candidates[8];
+    const two = t07 | (o07 & candidates[8]);
+
     const empty = all_cells_mask & ~one;
-    if ((empty[0] | empty[1] | empty[2]) != 0) return .contradiction;
+    if (hasAnyBit(empty)) return .contradiction;
 
     const unassigned = ~assigned.* & all_cells_mask;
     const singles = one & ~two & unassigned;
-    if ((singles[0] | singles[1] | singles[2]) == 0) return .done;
+    if (!hasAnyBit(singles)) return .done;
 
-    var assigned_any = false;
-    inline for (0..3) |band| {
-        var mask = singles[band] & all_band_cells;
-        while (mask != 0) {
-            const bit: u5 = @intCast(@ctz(mask));
-            mask &= mask - 1;
-            const bit_mask = @as(u32, 1) << bit;
-            if ((assigned.*[band] & bit_mask) != 0) continue;
-
-            var candidate_mask: u16 = 0;
-            inline for (0..side_length) |d| {
-                const present: u16 = @intFromBool((candidates[d][band] & bit_mask) != 0);
-                candidate_mask |= present << @intCast(d);
+    assigned.* |= singles;
+    inline for (0..side_length) |d| {
+        const digit_singles = singles & candidates[d];
+        const words: @Vector(2, u64) = @bitCast(digit_singles);
+        var low_bands = words[0];
+        var band_2: u32 = @truncate(words[1]);
+        if ((low_bands | band_2) != 0) {
+            const digit_bit: u16 = @as(u16, 1) << @intCast(d);
+            while (low_bands != 0) {
+                const bit: u6 = @intCast(@ctz(low_bands));
+                low_bands &= low_bands - 1;
+                const digit_words: @Vector(2, u64) = @bitCast(candidates[d]);
+                if ((digit_words[0] & (@as(u64, 1) << bit)) == 0) return .contradiction;
+                // Band 0 occupies bits 0..26 and band 1 occupies bits 32..58 (5-bit gap).
+                const cell: usize = @as(usize, bit) - (@as(usize, bit >> 5) * 5);
+                candidates[d] &= state_mod.peer_clear_masks[cell];
             }
-            if (candidate_mask == 0) return .contradiction;
-
-            const digit_index: usize = @ctz(candidate_mask);
-            const cell: usize = band * band_cell_count + bit;
-            const dirty = assignNakedSingleLocal(candidates, assigned, cell, digit_index);
-            hidden_dirty.* |= dirty;
-            box_dirty.* |= dirty;
-            assigned_any = true;
+            while (band_2 != 0) {
+                const bit: u5 = @intCast(@ctz(band_2));
+                band_2 &= band_2 - 1;
+                if ((candidates[d][2] & (@as(u32, 1) << bit)) == 0) return .contradiction;
+                candidates[d] &= state_mod.peer_clear_masks[2 * band_cell_count + @as(usize, bit)];
+            }
+            hidden_dirty.* |= digit_bit;
+            box_dirty.* |= digit_bit;
         }
     }
-    return if (assigned_any) .progress else .done;
+    return .progress;
+}
+
+inline fn assignHiddenSingle(
+    candidates: *[side_length]BandVec,
+    assigned: *BandVec,
+    hidden_dirty: *u16,
+    box_dirty: *u16,
+    cell: usize,
+    comptime digit_index: usize,
+    bit_mask: anytype,
+) void {
+    const cell_vec: BandVec = state_mod.cell_masks[cell];
+    const clear_cell = ~cell_vec;
+    var dirty: u16 = @as(u16, 1) << @intCast(digit_index);
+    candidates[digit_index] &= state_mod.peer_clear_masks[cell];
+    inline for (0..side_length) |other_digit| {
+        if (other_digit != digit_index) {
+            const had_candidate = if (@TypeOf(bit_mask) == u64) blk: {
+                const other_words: @Vector(2, u64) = @bitCast(candidates[other_digit]);
+                break :blk (other_words[0] & bit_mask) != 0;
+            } else (candidates[other_digit][2] & bit_mask) != 0;
+            dirty |= @as(u16, @intFromBool(had_candidate)) << @intCast(other_digit);
+            candidates[other_digit] &= clear_cell;
+        }
+    }
+    assigned.* |= cell_vec;
+    hidden_dirty.* |= dirty;
+    box_dirty.* |= dirty;
 }
 
 inline fn drainHiddenSingles(
@@ -213,23 +221,35 @@ inline fn drainHiddenSingles(
         const digit_bit: u16 = @as(u16, 1) << @intCast(d);
         if ((hidden_dirty.* & digit_bit) != 0) {
             hidden_dirty.* &= ~digit_bit;
+            if (kernels.hasDigitHouseContradiction(candidates[d])) return .contradiction;
             const singles = kernels.scanHiddenSinglesForDigit(candidates[d], assigned.*);
-            if ((singles[0] | singles[1] | singles[2]) != 0) {
-                inline for (0..3) |band| {
-                    var mask = singles[band] & all_band_cells;
-                    while (mask != 0) {
-                        const bit: u5 = @intCast(@ctz(mask));
-                        mask &= mask - 1;
-                        const bit_mask = @as(u32, 1) << bit;
-                        if ((candidates[d][band] & bit_mask) == 0) return .contradiction;
-                        if ((assigned.*[band] & bit_mask) != 0) continue;
-                        const cell: usize = band * band_cell_count + bit;
-                        const dirty = assignCellLocal(candidates, assigned, cell, d);
-                        hidden_dirty.* |= dirty;
-                        box_dirty.* |= dirty;
-                        progress = true;
-                    }
+            const words: @Vector(2, u64) = @bitCast(singles);
+            var low_bands = words[0];
+            var band_2: u32 = @truncate(words[1]);
+            if ((low_bands | band_2) != 0) {
+                while (low_bands != 0) {
+                    const bit: u6 = @intCast(@ctz(low_bands));
+                    low_bands &= low_bands - 1;
+                    const bit_mask: u64 = @as(u64, 1) << bit;
+                    const digit_words: @Vector(2, u64) = @bitCast(candidates[d]);
+                    if ((digit_words[0] & bit_mask) == 0) return .contradiction;
+                    const assigned_words: @Vector(2, u64) = @bitCast(assigned.*);
+                    if ((assigned_words[0] & bit_mask) != 0) continue;
+                    const cell: usize = @as(usize, bit) - (@as(usize, bit >> 5) * 5);
+                    assignHiddenSingle(candidates, assigned, hidden_dirty, box_dirty, cell, d, bit_mask);
+                    progress = true;
                 }
+                while (band_2 != 0) {
+                    const bit: u5 = @intCast(@ctz(band_2));
+                    band_2 &= band_2 - 1;
+                    const bit_mask: u32 = @as(u32, 1) << bit;
+                    if ((candidates[d][2] & bit_mask) == 0) return .contradiction;
+                    if ((assigned.*[2] & bit_mask) != 0) continue;
+                    const cell: usize = 2 * band_cell_count + @as(usize, bit);
+                    assignHiddenSingle(candidates, assigned, hidden_dirty, box_dirty, cell, d, bit_mask);
+                    progress = true;
+                }
+                if (progress) break;
             }
         }
     }
@@ -250,8 +270,7 @@ inline fn drainBoxLine(
             box_dirty.* &= ~digit_bit;
             const prev = candidates[d];
             const next = kernels.reduceBoxLineForDigit(prev);
-            const diff = (prev ^ next) & all_cells_mask;
-            if ((diff[0] | diff[1] | diff[2]) != 0) {
+            if (hasAnyBit((prev ^ next) & all_cells_mask)) {
                 candidates[d] = next;
                 hidden_dirty.* |= digit_bit;
                 progress = true;
@@ -259,6 +278,33 @@ inline fn drainBoxLine(
         }
     }
     return progress;
+}
+
+inline fn propagateLoop(
+    candidates: *[side_length]BandVec,
+    assigned: *BandVec,
+    initial_dirty: u16,
+) bool {
+    var hidden_dirty: u16 = initial_dirty;
+    var box_dirty: u16 = initial_dirty;
+
+    while (true) {
+        switch (drainNakedSingles(candidates, assigned, &hidden_dirty, &box_dirty)) {
+            .progress => continue,
+            .contradiction => return false,
+            .done => {},
+        }
+        if ((assigned.*[0] & assigned.*[1] & assigned.*[2] & all_band_cells) == all_band_cells) break;
+
+        switch (drainHiddenSingles(candidates, assigned, &hidden_dirty, &box_dirty)) {
+            .progress => continue,
+            .contradiction => return false,
+            .done => {},
+        }
+        if (drainBoxLine(candidates, &hidden_dirty, &box_dirty)) continue;
+        break;
+    }
+    return true;
 }
 
 /// Repeatedly propagates forced assignments and locked candidates until fixpoint or contradiction.
@@ -273,30 +319,44 @@ pub fn propagateWithDirty(state: *State, initial_dirty: u16) bool {
         candidates[d] = state.candidates[d];
     }
     var assigned: BandVec = state.assigned;
-    var hidden_dirty: u16 = initial_dirty;
-    var box_dirty: u16 = initial_dirty;
-
-    while (true) {
-        switch (drainNakedSingles(&candidates, &assigned, &hidden_dirty, &box_dirty)) {
-            .progress => continue,
-            .contradiction => return false,
-            .done => {},
-        }
-        if ((assigned[0] & assigned[1] & assigned[2] & all_band_cells) == all_band_cells) break;
-
-        switch (drainHiddenSingles(&candidates, &assigned, &hidden_dirty, &box_dirty)) {
-            .progress => continue,
-            .contradiction => return false,
-            .done => {},
-        }
-        if (drainBoxLine(&candidates, &hidden_dirty, &box_dirty)) continue;
-        break;
-    }
+    if (!propagateLoop(&candidates, &assigned, initial_dirty)) return false;
 
     inline for (0..side_length) |d| {
         state.candidates[d] = candidates[d];
     }
     state.assigned = assigned;
+    return true;
+}
+
+/// Assigns `digit_index` at `cell` from `source` in registers and propagates, writing `destination` only on success.
+pub fn propagateAfterAssign(
+    source: *const State,
+    destination: *State,
+    cell: usize,
+    digit_index: usize,
+    initial_dirty: u16,
+) bool {
+    const cell_vec: BandVec = state_mod.cell_masks[cell];
+    const peer_clear_vec: BandVec = state_mod.peer_clear_masks[cell];
+    const clear_cell = ~cell_vec;
+
+    var candidates: [side_length]BandVec = undefined;
+    inline for (0..side_length) |d| {
+        const current: BandVec = source.candidates[d];
+        if (d == digit_index) {
+            if (!hasAnyBit(current & cell_vec)) return false;
+            candidates[d] = current & peer_clear_vec;
+        } else {
+            candidates[d] = current & clear_cell;
+        }
+    }
+    var assigned: BandVec = @as(BandVec, source.assigned) | cell_vec;
+    if (!propagateLoop(&candidates, &assigned, initial_dirty)) return false;
+
+    inline for (0..side_length) |d| {
+        destination.candidates[d] = candidates[d];
+    }
+    destination.assigned = assigned;
     return true;
 }
 
@@ -374,4 +434,31 @@ test "propagate cascades locked candidates into singles until fixpoint" {
     state.candidates[0][0] &= ~@as(u32, 1 << 12);
     try std.testing.expectEqual(StepStatus.contradiction, stepPropagate(&state));
     try std.testing.expect(!propagate(&state));
+}
+
+test "propagateAfterAssign propagates into destination and leaves it unchanged on contradiction" {
+    var puzzle = kernels.test_valid_solution;
+    puzzle[0] = 0;
+    puzzle[1] = 0;
+
+    var source: State = undefined;
+    try std.testing.expect(state_mod.initState(&puzzle, &source));
+
+    const wrong_digit_index: usize = if (kernels.test_valid_solution[0] == 1) 1 else 0;
+    const sentinel: State = .{
+        .candidates = @splat(@as([4]u32, .{ 0xDEAD, 0, 0, 0 })),
+        .assigned = @splat(0xBEEF),
+    };
+    var destination = sentinel;
+    try std.testing.expect(!propagateAfterAssign(&source, &destination, 0, wrong_digit_index, all_digits_mask));
+    try std.testing.expectEqual(sentinel, destination);
+
+    const right_digit_index: usize = kernels.test_valid_solution[0] - 1;
+    try std.testing.expect(propagateAfterAssign(&source, &destination, 0, right_digit_index, all_digits_mask));
+    try std.testing.expectEqual(@as([4]u32, all_cells_mask), destination.assigned);
+    try std.testing.expectEqual(@as(u16, 1 << (kernels.test_valid_solution[1] - 1)), kernels.cellCandidates(&destination, 1));
+
+    // In-place propagation when source and destination alias.
+    try std.testing.expect(propagateAfterAssign(&source, &source, 0, right_digit_index, all_digits_mask));
+    try std.testing.expectEqual(destination, source);
 }

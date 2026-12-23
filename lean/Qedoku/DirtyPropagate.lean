@@ -48,25 +48,27 @@ def drainNakedSingles (prop : PropagateState) : StepStatus × PropagateState :=
 
 def drainHiddenDigit (acc : StepStatus × PropagateState) (d : Fin 9) : StepStatus × PropagateState :=
   let (st, prop) := acc
-  if st == .contradiction then (.contradiction, prop)
+  if st != .done then (st, prop)
   else
     let dBit : UInt16 := 1 <<< UInt16.ofNat d.val
     if (prop.hiddenDirty &&& dBit) == 0 then (st, prop)
     else
       let propCleared := { prop with hiddenDirty := prop.hiddenDirty &&& (~~~dBit) }
-      let singles := scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned
-      if !vecNonZero singles then (st, propCleared)
+      if hasDigitHouseContradiction (prop.state.candidates d) then (.contradiction, propCleared)
       else
-        (List.finRange 81).foldl
-          (fun (curSt, cur) cell =>
-            if curSt == .contradiction then (.contradiction, cur)
-            else if !hasCellBit singles cell then (curSt, cur)
-            else if !hasCellBit (cur.state.candidates d) cell then (.contradiction, cur)
-            else if hasCellBit cur.state.assigned cell then (curSt, cur)
-            else
-              let (ok, nextProp) := assignDirty cur (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))
-              if ok then (.progress, nextProp) else (.contradiction, nextProp))
-          (st, propCleared)
+        let singles := scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned
+        if !vecNonZero singles then (st, propCleared)
+        else
+          (List.finRange 81).foldl
+            (fun (curSt, cur) cell =>
+              if curSt == .contradiction then (.contradiction, cur)
+              else if !hasCellBit singles cell then (curSt, cur)
+              else if !hasCellBit (cur.state.candidates d) cell then (.contradiction, cur)
+              else if hasCellBit cur.state.assigned cell then (curSt, cur)
+              else
+                let (ok, nextProp) := assignDirty cur (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))
+                if ok then (.progress, nextProp) else (.contradiction, nextProp))
+            (st, propCleared)
 
 def drainHiddenSingles (prop : PropagateState) : StepStatus × PropagateState :=
   if prop.hiddenDirty == 0 then (.done, prop)
@@ -332,147 +334,154 @@ private theorem drainHiddenDigit_props (acc : StepStatus × PropagateState) (d :
       res.1 ≠ .contradiction ∧ SolutionFitsState solution res.2.state) := by
   rcases acc with ⟨st, prop⟩
   unfold drainHiddenDigit
-  by_cases hct : (st == .contradiction) = true
-  · simp only [hct, ↓reduceIte]
-    have hstC : st = .contradiction := by simpa using hct
-    exact ⟨fun _ _ h => h, Nat.le_refl _, (fun h => by rw [hstC] at h; cases h.1),
-      fun _ h1 h2 => ⟨h1, h2⟩, fun _ _ _ hne _ => absurd hstC hne⟩
-  · simp only [hct, Bool.false_eq_true, ↓reduceIte]
+  by_cases hnd : (st != .done) = true
+  · simp only [hnd, ↓reduceIte]
+    have hstNe : st ≠ .done := by simpa using hnd
+    exact ⟨fun _ _ h => h, Nat.le_refl _, (fun h => absurd h.1 hstNe),
+      fun _ h1 h2 => ⟨h1, h2⟩, fun _ _ _ hne hf => ⟨hne, hf⟩⟩
+  · simp only [hnd, Bool.false_eq_true, ↓reduceIte]
     by_cases hbit : ((prop.hiddenDirty &&& (1 <<< UInt16.ofNat d.val)) == 0) = true
     · simp only [hbit, ↓reduceIte]
       exact ⟨fun _ _ h => h, Nat.le_refl _, (fun h => by cases h.1; cases h.2),
         fun _ h1 h2 => ⟨h1, h2⟩, fun _ _ _ hne hf => ⟨hne, hf⟩⟩
     · simp only [hbit, Bool.false_eq_true, ↓reduceIte]
-      let hs := scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned
-      by_cases hnz : vecNonZero hs = true
-      · have hnz' : vecNonZero (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) = true := hnz
-        simp only [hnz', Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-        generalize List.finRange 81 = cells
-        let propCleared : PropagateState := { prop with hiddenDirty := prop.hiddenDirty &&& (~~~(1 <<< UInt16.ofNat d.val)) }
-        let step : StepStatus × PropagateState → Fin 81 → StepStatus × PropagateState :=
-          fun (curSt, cur) cell =>
-            if curSt == .contradiction then (.contradiction, cur)
-            else if !hasCellBit hs cell then (curSt, cur)
-            else if !hasCellBit (cur.state.candidates d) cell then (.contradiction, cur)
-            else if hasCellBit cur.state.assigned cell then (curSt, cur)
-            else
-              let (ok, nextProp) := assignDirty cur (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))
-              if ok then (.progress, nextProp) else (.contradiction, nextProp)
-        have hfold : ∀ (cs : List (Fin 81)) (curAcc : StepStatus × PropagateState),
-            (∀ d' c, hasCellBit (curAcc.2.state.candidates d') c = true → hasCellBit (prop.state.candidates d') c = true) →
-            (progressMeasure curAcc.2.state ≤ progressMeasure prop.state) →
-            ((st = .done ∧ curAcc.1 = .progress) → progressMeasure curAcc.2.state < progressMeasure prop.state) →
-            (∀ puzzle, StateConsistent prop.state → StateMatchesPuzzle puzzle prop.state →
-              StateConsistent curAcc.2.state ∧ StateMatchesPuzzle puzzle curAcc.2.state) →
-            (∀ puzzle solution, ValidSolution puzzle solution → st ≠ .contradiction →
-              SolutionFitsState solution prop.state →
-              curAcc.1 ≠ .contradiction ∧ SolutionFitsState solution curAcc.2.state) →
-            let res := cs.foldl step curAcc
-            (∀ d' c, hasCellBit (res.2.state.candidates d') c = true → hasCellBit (prop.state.candidates d') c = true) ∧
-            (progressMeasure res.2.state ≤ progressMeasure prop.state) ∧
-            ((st = .done ∧ res.1 = .progress) → progressMeasure res.2.state < progressMeasure prop.state) ∧
-            (∀ puzzle, StateConsistent prop.state → StateMatchesPuzzle puzzle prop.state →
-              StateConsistent res.2.state ∧ StateMatchesPuzzle puzzle res.2.state) ∧
-            (∀ puzzle solution, ValidSolution puzzle solution → st ≠ .contradiction →
-              SolutionFitsState solution prop.state →
-              res.1 ≠ .contradiction ∧ SolutionFitsState solution res.2.state) := by
-          intro cs
-          induction cs with
-          | nil =>
-            intro curAcc h1 h2 h3 h4 h5
-            exact ⟨h1, h2, h3, h4, h5⟩
-          | cons cell rest ih =>
-            intro curAcc hsub hle hlt hcons hfits
-            dsimp only [List.foldl]
-            rcases curAcc with ⟨curSt, cur⟩
-            dsimp only [step]
-            by_cases hcc : (curSt == .contradiction) = true
-            · simp only [hcc, ↓reduceIte]
-              have hcurC : curSt = .contradiction := by simpa using hcc
-              exact ih (.contradiction, cur) hsub hle (fun h => by cases h.2) hcons
-                (fun p s hs hne hf => absurd hcurC (hfits p s hs hne hf).1)
-            · simp only [hcc, Bool.false_eq_true, ↓reduceIte]
-              by_cases hhs : hasCellBit hs cell = true
-              · simp only [hhs, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-                by_cases hcd : hasCellBit (cur.state.candidates d) cell = true
-                · simp only [hcd, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-                  by_cases ha : hasCellBit cur.state.assigned cell = true
-                  · simp only [ha, ↓reduceIte]
-                    exact ih (curSt, cur) hsub hle hlt hcons hfits
-                  · have haf : hasCellBit cur.state.assigned cell = false := by
-                      cases h : hasCellBit cur.state.assigned cell <;> simp_all
-                    simp only [haf, Bool.false_eq_true, ↓reduceIte]
-                    have had := assignDirty_eq_assignCell cur (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))
-                    rcases hd : assignDirty cur (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1)) with ⟨ok, nextProp⟩
-                    rw [hd] at had
-                    dsimp only at had
-                    have hsub' : ∀ d' c, hasCellBit (nextProp.state.candidates d') c = true →
-                        hasCellBit (prop.state.candidates d') c = true := by
-                      intro d' c hc'
-                      rw [had.2] at hc'
-                      exact hsub d' c (assignCell_cand_subset cur.state _ _ d' c hc')
-                    have hcons' : ∀ puzzle, StateConsistent prop.state → StateMatchesPuzzle puzzle prop.state →
-                        StateConsistent nextProp.state ∧ StateMatchesPuzzle puzzle nextProp.state := by
-                      intro puzzle h1 h2
-                      have hc0 := hcons puzzle h1 h2
-                      rw [had.2]
-                      exact ⟨assignCell_consistent cur.state _ _ hc0.1,
-                        assignCell_matchesPuzzle puzzle cur.state _ _ hc0.2⟩
-                    cases ok with
-                    | true =>
-                      simp only [↓reduceIte]
-                      have hmlt : progressMeasure nextProp.state < progressMeasure prop.state := by
+      by_cases hhc : hasDigitHouseContradiction (prop.state.candidates d) = true
+      · simp only [hhc, ↓reduceIte]
+        refine ⟨fun _ _ h => h, Nat.le_refl _, (fun h => by cases h.2),
+          fun _ h1 h2 => ⟨h1, h2⟩, fun puzzle solution hsol _ hf => ?_⟩
+        have hfalse := hasDigitHouseContradiction_false_of_fits puzzle solution prop.state d hsol hf
+        rw [hfalse] at hhc; cases hhc
+      · simp only [hhc, Bool.false_eq_true, ↓reduceIte]
+        let hs := scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned
+        by_cases hnz : vecNonZero hs = true
+        · have hnz' : vecNonZero (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) = true := hnz
+          simp only [hnz', Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+          generalize List.finRange 81 = cells
+          let propCleared : PropagateState := { prop with hiddenDirty := prop.hiddenDirty &&& (~~~(1 <<< UInt16.ofNat d.val)) }
+          let step : StepStatus × PropagateState → Fin 81 → StepStatus × PropagateState :=
+            fun (curSt, cur) cell =>
+              if curSt == .contradiction then (.contradiction, cur)
+              else if !hasCellBit hs cell then (curSt, cur)
+              else if !hasCellBit (cur.state.candidates d) cell then (.contradiction, cur)
+              else if hasCellBit cur.state.assigned cell then (curSt, cur)
+              else
+                let (ok, nextProp) := assignDirty cur (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))
+                if ok then (.progress, nextProp) else (.contradiction, nextProp)
+          have hfold : ∀ (cs : List (Fin 81)) (curAcc : StepStatus × PropagateState),
+              (∀ d' c, hasCellBit (curAcc.2.state.candidates d') c = true → hasCellBit (prop.state.candidates d') c = true) →
+              (progressMeasure curAcc.2.state ≤ progressMeasure prop.state) →
+              ((st = .done ∧ curAcc.1 = .progress) → progressMeasure curAcc.2.state < progressMeasure prop.state) →
+              (∀ puzzle, StateConsistent prop.state → StateMatchesPuzzle puzzle prop.state →
+                StateConsistent curAcc.2.state ∧ StateMatchesPuzzle puzzle curAcc.2.state) →
+              (∀ puzzle solution, ValidSolution puzzle solution → st ≠ .contradiction →
+                SolutionFitsState solution prop.state →
+                curAcc.1 ≠ .contradiction ∧ SolutionFitsState solution curAcc.2.state) →
+              let res := cs.foldl step curAcc
+              (∀ d' c, hasCellBit (res.2.state.candidates d') c = true → hasCellBit (prop.state.candidates d') c = true) ∧
+              (progressMeasure res.2.state ≤ progressMeasure prop.state) ∧
+              ((st = .done ∧ res.1 = .progress) → progressMeasure res.2.state < progressMeasure prop.state) ∧
+              (∀ puzzle, StateConsistent prop.state → StateMatchesPuzzle puzzle prop.state →
+                StateConsistent res.2.state ∧ StateMatchesPuzzle puzzle res.2.state) ∧
+              (∀ puzzle solution, ValidSolution puzzle solution → st ≠ .contradiction →
+                SolutionFitsState solution prop.state →
+                res.1 ≠ .contradiction ∧ SolutionFitsState solution res.2.state) := by
+            intro cs
+            induction cs with
+            | nil =>
+              intro curAcc h1 h2 h3 h4 h5
+              exact ⟨h1, h2, h3, h4, h5⟩
+            | cons cell rest ih =>
+              intro curAcc hsub hle hlt hcons hfits
+              dsimp only [List.foldl]
+              rcases curAcc with ⟨curSt, cur⟩
+              dsimp only [step]
+              by_cases hcc : (curSt == .contradiction) = true
+              · simp only [hcc, ↓reduceIte]
+                have hcurC : curSt = .contradiction := by simpa using hcc
+                exact ih (.contradiction, cur) hsub hle (fun h => by cases h.2) hcons
+                  (fun p s hs hne hf => absurd hcurC (hfits p s hs hne hf).1)
+              · simp only [hcc, Bool.false_eq_true, ↓reduceIte]
+                by_cases hhs : hasCellBit hs cell = true
+                · simp only [hhs, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+                  by_cases hcd : hasCellBit (cur.state.candidates d) cell = true
+                  · simp only [hcd, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+                    by_cases ha : hasCellBit cur.state.assigned cell = true
+                    · simp only [ha, ↓reduceIte]
+                      exact ih (curSt, cur) hsub hle hlt hcons hfits
+                    · have haf : hasCellBit cur.state.assigned cell = false := by
+                        cases h : hasCellBit cur.state.assigned cell <;> simp_all
+                      simp only [haf, Bool.false_eq_true, ↓reduceIte]
+                      have had := assignDirty_eq_assignCell cur (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))
+                      rcases hd : assignDirty cur (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1)) with ⟨ok, nextProp⟩
+                      rw [hd] at had
+                      dsimp only at had
+                      have hsub' : ∀ d' c, hasCellBit (nextProp.state.candidates d') c = true →
+                          hasCellBit (prop.state.candidates d') c = true := by
+                        intro d' c hc'
+                        rw [had.2] at hc'
+                        exact hsub d' c (assignCell_cand_subset cur.state _ _ d' c hc')
+                      have hcons' : ∀ puzzle, StateConsistent prop.state → StateMatchesPuzzle puzzle prop.state →
+                          StateConsistent nextProp.state ∧ StateMatchesPuzzle puzzle nextProp.state := by
+                        intro puzzle h1 h2
+                        have hc0 := hcons puzzle h1 h2
                         rw [had.2]
-                        have h1 := assignCell_measure_lt cur.state cell (UInt8.ofNat (d.val + 1)) haf had.1.symm
-                        exact Nat.lt_of_lt_of_le h1 hle
-                      refine ih (.progress, nextProp) hsub' (Nat.le_of_lt hmlt) (fun _ => hmlt) hcons' ?_
-                      intro puzzle solution hsol hne hfit0
-                      have hcurFit := (hfits puzzle solution hsol hne hfit0).2
-                      have hsolEq := scanHiddenSinglesForDigit_unique puzzle solution prop.state d cell hsol hfit0 hhs
-                      have hap := assignCell_preserves puzzle solution cur.state cell hsol hcurFit
-                      dsimp only at hap
-                      rw [hsolEq, ← had.2] at hap
-                      exact ⟨(fun h => by cases h), hap.2⟩
-                    | false =>
-                      simp only [Bool.false_eq_true, ↓reduceIte]
-                      have hmle : progressMeasure nextProp.state ≤ progressMeasure prop.state := by
-                        rw [had.2, assignCell_eq_of_false cur.state _ _ had.1.symm]
-                        exact hle
-                      refine ih (.contradiction, nextProp) hsub' hmle (fun h => by cases h.2) hcons' ?_
-                      intro puzzle solution hsol hne hfit0
-                      exfalso
-                      have hcurFit := (hfits puzzle solution hsol hne hfit0).2
-                      have hsolEq := scanHiddenSinglesForDigit_unique puzzle solution prop.state d cell hsol hfit0 hhs
-                      have hap := assignCell_preserves puzzle solution cur.state cell hsol hcurFit
-                      dsimp only at hap
-                      rw [hsolEq, ← had.1] at hap
-                      cases hap.1
-                · have hcdf : hasCellBit (cur.state.candidates d) cell = false := Bool.eq_false_iff.mpr hcd
-                  simp only [hcdf, Bool.not_false, ↓reduceIte]
-                  refine ih (.contradiction, cur) hsub hle (fun h => by cases h.2) hcons ?_
-                  intro puzzle solution hsol hne hfit0
-                  exfalso
-                  have hcurFit := (hfits puzzle solution hsol hne hfit0).2
-                  have hsolEq := scanHiddenSinglesForDigit_unique puzzle solution prop.state d cell hsol hfit0 hhs
-                  obtain ⟨hdig, hcand⟩ := hcurFit cell
-                  have hnat : (solution cell).toNat - 1 = d.val := by
-                    rw [hsolEq, UInt8.toNat_ofNat']; omega
-                  have hdEq : (⟨(solution cell).toNat - 1, by omega⟩ : Fin 9) = d := Fin.ext hnat
-                  rw [hdEq] at hcand
-                  rw [hcdf] at hcand; cases hcand
-              · have hhsf : hasCellBit hs cell = false := Bool.eq_false_iff.mpr hhs
-                simp only [hhsf, Bool.not_false, ↓reduceIte]
-                exact ih (curSt, cur) hsub hle hlt hcons hfits
-        exact hfold cells (st, propCleared) (fun _ _ h => h) (Nat.le_refl _)
-          (fun h => by cases h.1; cases h.2) (fun _ h1 h2 => ⟨h1, h2⟩)
-          (fun _ _ _ hne hf => ⟨hne, hf⟩)
-      · have hnzf : vecNonZero (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) = false := by
-          cases h' : vecNonZero (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned)
-          · rfl
-          · exact absurd h' hnz
-        simp only [hnzf, Bool.not_false, ↓reduceIte]
-        exact ⟨fun _ _ h => h, Nat.le_refl _, (fun h => by cases h.1; cases h.2),
-          fun _ h1 h2 => ⟨h1, h2⟩, fun _ _ _ hne hf => ⟨hne, hf⟩⟩
+                        exact ⟨assignCell_consistent cur.state _ _ hc0.1,
+                          assignCell_matchesPuzzle puzzle cur.state _ _ hc0.2⟩
+                      cases ok with
+                      | true =>
+                        simp only [↓reduceIte]
+                        have hmlt : progressMeasure nextProp.state < progressMeasure prop.state := by
+                          rw [had.2]
+                          have h1 := assignCell_measure_lt cur.state cell (UInt8.ofNat (d.val + 1)) haf had.1.symm
+                          exact Nat.lt_of_lt_of_le h1 hle
+                        refine ih (.progress, nextProp) hsub' (Nat.le_of_lt hmlt) (fun _ => hmlt) hcons' ?_
+                        intro puzzle solution hsol hne hfit0
+                        have hcurFit := (hfits puzzle solution hsol hne hfit0).2
+                        have hsolEq := scanHiddenSinglesForDigit_unique puzzle solution prop.state d cell hsol hfit0 hhs
+                        have hap := assignCell_preserves puzzle solution cur.state cell hsol hcurFit
+                        dsimp only at hap
+                        rw [hsolEq, ← had.2] at hap
+                        exact ⟨(fun h => by cases h), hap.2⟩
+                      | false =>
+                        simp only [Bool.false_eq_true, ↓reduceIte]
+                        have hmle : progressMeasure nextProp.state ≤ progressMeasure prop.state := by
+                          rw [had.2, assignCell_eq_of_false cur.state _ _ had.1.symm]
+                          exact hle
+                        refine ih (.contradiction, nextProp) hsub' hmle (fun h => by cases h.2) hcons' ?_
+                        intro puzzle solution hsol hne hfit0
+                        exfalso
+                        have hcurFit := (hfits puzzle solution hsol hne hfit0).2
+                        have hsolEq := scanHiddenSinglesForDigit_unique puzzle solution prop.state d cell hsol hfit0 hhs
+                        have hap := assignCell_preserves puzzle solution cur.state cell hsol hcurFit
+                        dsimp only at hap
+                        rw [hsolEq, ← had.1] at hap
+                        cases hap.1
+                  · have hcdf : hasCellBit (cur.state.candidates d) cell = false := Bool.eq_false_iff.mpr hcd
+                    simp only [hcdf, Bool.not_false, ↓reduceIte]
+                    refine ih (.contradiction, cur) hsub hle (fun h => by cases h.2) hcons ?_
+                    intro puzzle solution hsol hne hfit0
+                    exfalso
+                    have hcurFit := (hfits puzzle solution hsol hne hfit0).2
+                    have hsolEq := scanHiddenSinglesForDigit_unique puzzle solution prop.state d cell hsol hfit0 hhs
+                    obtain ⟨hdig, hcand⟩ := hcurFit cell
+                    have hnat : (solution cell).toNat - 1 = d.val := by
+                      rw [hsolEq, UInt8.toNat_ofNat']; omega
+                    have hdEq : (⟨(solution cell).toNat - 1, by omega⟩ : Fin 9) = d := Fin.ext hnat
+                    rw [hdEq] at hcand
+                    rw [hcdf] at hcand; cases hcand
+                · have hhsf : hasCellBit hs cell = false := Bool.eq_false_iff.mpr hhs
+                  simp only [hhsf, Bool.not_false, ↓reduceIte]
+                  exact ih (curSt, cur) hsub hle hlt hcons hfits
+          exact hfold cells (st, propCleared) (fun _ _ h => h) (Nat.le_refl _)
+            (fun h => by cases h.1; cases h.2) (fun _ h1 h2 => ⟨h1, h2⟩)
+            (fun _ _ _ hne hf => ⟨hne, hf⟩)
+        · have hnzf : vecNonZero (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) = false := by
+            cases h' : vecNonZero (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned)
+            · rfl
+            · exact absurd h' hnz
+          simp only [hnzf, Bool.not_false, ↓reduceIte]
+          exact ⟨fun _ _ h => h, Nat.le_refl _, (fun h => by cases h.1; cases h.2),
+            fun _ h1 h2 => ⟨h1, h2⟩, fun _ _ _ hne hf => ⟨hne, hf⟩⟩
 
 private theorem drainHiddenSingles_props (prop : PropagateState) :
     let res := drainHiddenSingles prop
@@ -523,8 +532,7 @@ private theorem drainHiddenSingles_props (prop : PropagateState) :
             | done => exact Nat.lt_of_lt_of_le (hd.2.2.1 ⟨ha, hp⟩) hle
             | contradiction =>
               unfold drainHiddenDigit at hp
-              have : (acc.1 == .contradiction) = true := by simp [ha]
-              simp [this] at hp)
+              simp [ha] at hp)
           (fun puzzle h1 h2 => hd.2.2.2.1 puzzle (hcons puzzle h1 h2).1 (hcons puzzle h1 h2).2)
           (fun puzzle solution hsol hf =>
             have h0 := hfits puzzle solution hsol hf
@@ -634,112 +642,77 @@ private theorem drainHiddenDigit_done_state (acc : StepStatus × PropagateState)
   unfold drainHiddenDigit at h1 ⊢
   cases st with
   | contradiction => simp at h1
-  | progress =>
-    simp only [beq_iff_eq, reduceCtorEq, ↓reduceIte] at h1
-    by_cases hbit : (prop.hiddenDirty &&& (1 <<< UInt16.ofNat d.val)) = 0
-    · simp [hbit] at h1
-    · simp only [hbit, ↓reduceIte] at h1
-      by_cases hnz : vecNonZero (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) = true
-      · simp only [hnz, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h1
-        generalize List.finRange 81 = cells at h1
-        exfalso
-        have hne : ∀ (cs : List (Fin 81)) (b : StepStatus × PropagateState), b.1 ≠ .done →
-            (cs.foldl (fun x cell =>
-              if x.fst = .contradiction then (.contradiction, x.snd)
-              else if (!hasCellBit (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) cell) = true then (x.fst, x.snd)
-              else if (!hasCellBit (x.snd.state.candidates d) cell) = true then (.contradiction, x.snd)
-              else if hasCellBit x.snd.state.assigned cell = true then (x.fst, x.snd)
-              else
-                if (assignDirty x.snd (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).fst = true then
-                  (.progress, (assignDirty x.snd (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).snd)
-                else (.contradiction, (assignDirty x.snd (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).snd)) b).1 ≠ .done := by
-          intro cs; induction cs with
-          | nil => intro b hb; exact hb
-          | cons c cs' ih =>
-            intro b hb; dsimp only [List.foldl]; apply ih
-            rcases b with ⟨bs, bp⟩; dsimp only
-            split
-            · intro h; cases h
-            · split
-              · exact hb
-              · split
-                · intro h; cases h
-                · split
-                  · exact hb
-                  · split <;> (intro h; cases h)
-        exact hne cells (.progress, _) (fun h => by cases h) h1
-      · have hnzf : vecNonZero (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) = false := by
-          cases h' : vecNonZero (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned)
-          · rfl
-          · exact absurd h' hnz
-        simp [hnzf] at h1
+  | progress => simp at h1
   | done =>
     refine ⟨rfl, ?_⟩
-    simp only [beq_iff_eq, reduceCtorEq, ↓reduceIte] at h1 ⊢
+    simp only [bne_self_eq_false, Bool.false_eq_true, beq_iff_eq, ↓reduceIte] at h1 ⊢
     by_cases hbit : (prop.hiddenDirty &&& (1 <<< UInt16.ofNat d.val)) = 0
     · simp [hbit]
     · simp only [hbit, ↓reduceIte] at h1 ⊢
-      by_cases hnz : vecNonZero (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) = true
-      · simp only [hnz, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h1 ⊢
-        generalize List.finRange 81 = cells at h1 ⊢
-        have hcs : ∀ (cs : List (Fin 81)) (b : StepStatus × PropagateState),
-            (cs.foldl (fun x cell =>
-              if x.fst = .contradiction then (.contradiction, x.snd)
-              else if (!hasCellBit (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) cell) = true then (x.fst, x.snd)
-              else if (!hasCellBit (x.snd.state.candidates d) cell) = true then (.contradiction, x.snd)
-              else if hasCellBit x.snd.state.assigned cell = true then (x.fst, x.snd)
-              else
-                if (assignDirty x.snd (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).fst = true then
-                  (.progress, (assignDirty x.snd (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).snd)
-                else (.contradiction, (assignDirty x.snd (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).snd)) b).1 = .done →
-            b.1 = .done ∧
-            (cs.foldl (fun x cell =>
-              if x.fst = .contradiction then (.contradiction, x.snd)
-              else if (!hasCellBit (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) cell) = true then (x.fst, x.snd)
-              else if (!hasCellBit (x.snd.state.candidates d) cell) = true then (.contradiction, x.snd)
-              else if hasCellBit x.snd.state.assigned cell = true then (x.fst, x.snd)
-              else
-                if (assignDirty x.snd (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).fst = true then
-                  (.progress, (assignDirty x.snd (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).snd)
-                else (.contradiction, (assignDirty x.snd (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).snd)) b).2.state = b.2.state := by
-          intro cs; induction cs with
-          | nil => intro b hb; exact ⟨hb, rfl⟩
-          | cons c cs' ih =>
-            intro b hr
-            dsimp only [List.foldl] at hr ⊢
-            have hmid := ih _ hr
-            rcases b with ⟨bs, bp⟩
-            dsimp only at hmid
-            cases bs with
-            | contradiction => simp at hmid
-            | progress =>
-              simp only [reduceCtorEq, ↓reduceIte] at hmid
-              split at hmid
-              · cases hmid.1
-              · split at hmid
+      by_cases hhc : hasDigitHouseContradiction (prop.state.candidates d) = true
+      · simp [hhc] at h1
+      · simp only [hhc, Bool.false_eq_true, ↓reduceIte] at h1 ⊢
+        by_cases hnz : vecNonZero (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) = true
+        · simp only [hnz, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h1 ⊢
+          generalize List.finRange 81 = cells at h1 ⊢
+          have hcs : ∀ (cs : List (Fin 81)) (b : StepStatus × PropagateState),
+              (cs.foldl (fun x cell =>
+                if x.fst = .contradiction then (.contradiction, x.snd)
+                else if (!hasCellBit (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) cell) = true then (x.fst, x.snd)
+                else if (!hasCellBit (x.snd.state.candidates d) cell) = true then (.contradiction, x.snd)
+                else if hasCellBit x.snd.state.assigned cell = true then (x.fst, x.snd)
+                else
+                  if (assignDirty x.snd (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).fst = true then
+                    (.progress, (assignDirty x.snd (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).snd)
+                  else (.contradiction, (assignDirty x.snd (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).snd)) b).1 = .done →
+              b.1 = .done ∧
+              (cs.foldl (fun x cell =>
+                if x.fst = .contradiction then (.contradiction, x.snd)
+                else if (!hasCellBit (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) cell) = true then (x.fst, x.snd)
+                else if (!hasCellBit (x.snd.state.candidates d) cell) = true then (.contradiction, x.snd)
+                else if hasCellBit x.snd.state.assigned cell = true then (x.fst, x.snd)
+                else
+                  if (assignDirty x.snd (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).fst = true then
+                    (.progress, (assignDirty x.snd (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).snd)
+                  else (.contradiction, (assignDirty x.snd (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).snd)) b).2.state = b.2.state := by
+            intro cs; induction cs with
+            | nil => intro b hb; exact ⟨hb, rfl⟩
+            | cons c cs' ih =>
+              intro b hr
+              dsimp only [List.foldl] at hr ⊢
+              have hmid := ih _ hr
+              rcases b with ⟨bs, bp⟩
+              dsimp only at hmid
+              cases bs with
+              | contradiction => simp at hmid
+              | progress =>
+                simp only [reduceCtorEq, ↓reduceIte] at hmid
+                split at hmid
                 · cases hmid.1
                 · split at hmid
                   · cases hmid.1
-                  · split at hmid <;> cases hmid.1
-            | done =>
-              refine ⟨rfl, ?_⟩
-              simp only [reduceCtorEq, ↓reduceIte] at hmid ⊢
-              by_cases hc1 : (!hasCellBit (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) c) = true
-              · simp only [hc1, ↓reduceIte] at hmid ⊢; exact hmid.2
-              · simp only [hc1, Bool.false_eq_true, ↓reduceIte] at hmid ⊢
-                by_cases hc2 : (!hasCellBit (bp.state.candidates d) c) = true
-                · simp [hc2] at hmid
-                · simp only [hc2, Bool.false_eq_true, ↓reduceIte] at hmid ⊢
-                  by_cases hc3 : hasCellBit bp.state.assigned c = true
-                  · simp only [hc3, ↓reduceIte] at hmid ⊢; exact hmid.2
-                  · simp only [hc3, Bool.false_eq_true, ↓reduceIte] at hmid
-                    split at hmid <;> cases hmid.1
-        exact (hcs cells (.done, _) h1).2
-      · have hnzf : vecNonZero (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) = false := by
-          cases h' : vecNonZero (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned)
-          · rfl
-          · exact absurd h' hnz
-        simp [hnzf]
+                  · split at hmid
+                    · cases hmid.1
+                    · split at hmid <;> cases hmid.1
+              | done =>
+                refine ⟨rfl, ?_⟩
+                simp only [reduceCtorEq, ↓reduceIte] at hmid ⊢
+                by_cases hc1 : (!hasCellBit (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) c) = true
+                · simp only [hc1, ↓reduceIte] at hmid ⊢; exact hmid.2
+                · simp only [hc1, Bool.false_eq_true, ↓reduceIte] at hmid ⊢
+                  by_cases hc2 : (!hasCellBit (bp.state.candidates d) c) = true
+                  · simp [hc2] at hmid
+                  · simp only [hc2, Bool.false_eq_true, ↓reduceIte] at hmid ⊢
+                    by_cases hc3 : hasCellBit bp.state.assigned c = true
+                    · simp only [hc3, ↓reduceIte] at hmid ⊢; exact hmid.2
+                    · simp only [hc3, Bool.false_eq_true, ↓reduceIte] at hmid
+                      split at hmid <;> cases hmid.1
+          exact (hcs cells (.done, _) h1).2
+        · have hnzf : vecNonZero (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned) = false := by
+            cases h' : vecNonZero (scanHiddenSinglesForDigit (prop.state.candidates d) prop.state.assigned)
+            · rfl
+            · exact absurd h' hnz
+          simp [hnzf]
 
 private theorem drainBoxLineDigit_false_state (acc : Bool × PropagateState) (d : Fin 9)
     (h1 : (drainBoxLineDigit acc d).1 = false) :
