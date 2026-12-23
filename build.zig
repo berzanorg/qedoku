@@ -66,10 +66,15 @@ pub fn build(b: *std.Build) void {
         "qedoku-unoptimized.ll",
     );
 
+    // Strip LLVM 22 attributes that LLVM 21 llvm-as does not parse yet.
+    const strip_bitcode_attrs_cmd = b.addSystemCommand(&.{ "sed", "s/ nocreateundeforpoison//g" });
+    strip_bitcode_attrs_cmd.addFileArg(bitcode_unoptimized_ir);
+    const bitcode_compat_ir = strip_bitcode_attrs_cmd.captureStdOut(.{});
+
     // Assemble with LLVM 21 because SAW 1.5 cannot read LLVM 22 binary bitcode.
     const assemble_bitcode_cmd = b.addSystemCommand(&.{ "llvm-as", "-o" });
     const bitcode = assemble_bitcode_cmd.addOutputFileArg("qedoku.bc");
-    assemble_bitcode_cmd.addFileArg(bitcode_unoptimized_ir);
+    assemble_bitcode_cmd.addFileArg(bitcode_compat_ir);
 
     const install_bitcode = b.addInstallFile(bitcode, "bitcode/qedoku.bc");
     const bitcode_step = b.step("bitcode", "Emit LLVM bitcode");

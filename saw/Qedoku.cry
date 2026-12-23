@@ -408,14 +408,72 @@ scanMinCandidates (candidates, assigned) =
     m8 = b3 && nb2 && nb1 && nb0 && unassigned
     m9 = b3 && nb2 && nb1 && b0 && unassigned
 
+popcount32 : [32] -> [8]
+popcount32 x = foldl (+) 0 [ zext [b] | b <- x ]
+
+unassignedPeerCount : BandVec -> [8] -> [8]
+unassignedPeerCount unassigned cell =
+    popcount32 (peers @ 0) + popcount32 (peers @ 1) + popcount32 (peers @ 2)
+  where
+    peers = unassigned && (~(peerClearMask cell))
+
+stepSelectBranchCellBand : ([32], [8], [8]) -> BandVec -> [8] -> (Bit, [32], [8], [8])
+stepSelectBranchCellBand (mask, bestCell, bestScore) unassigned bandStart =
+    if (m == 0) || (bandStart > 54) then (False, mask, bestCell, bestScore)
+    else if score > bestScore then (True, nextMask, cell, score)
+    else (True, nextMask, bestCell, bestScore)
+  where
+    m = mask && allBandCells
+    bit = ctz27 m
+    nextMask = m && (m - 1)
+    cell = bandStart + bit
+    score = unassignedPeerCount unassigned cell
+
+selectBranchBand : ([8], [8]) -> BandVec -> [8] -> [32] -> ([8], [8])
+selectBranchBand (bestCell, bestScore) unassigned bandStart initMask =
+    (finalCell, finalScore)
+  where
+    m0 = initMask && allBandCells
+    step (cont, mask, curCell, curScore) _ =
+        if ~cont then (False, mask, curCell, curScore)
+        else stepSelectBranchCellBand (mask, curCell, curScore) unassigned bandStart
+    (_, _, finalCell, finalScore) = foldl step (m0 != 0, m0, bestCell, bestScore) ([0..7] : [8][8])
+
 selectBranchCell : State -> [8]
-selectBranchCell state = findFirstCell (scanMinCandidates state)
+selectBranchCell (candidates, assigned) =
+    if first == 81 then 81
+    else if total == 1 then first
+    else best2
+  where
+    minMask = scanMinCandidates (candidates, assigned)
+    first = findFirstCell minMask
+    b0 = (minMask @ 0) && allBandCells
+    b1 = (minMask @ 1) && allBandCells
+    b2 = (minMask @ 2) && allBandCells
+    total = (zext (popcount32 b0) : [32]) + zext (popcount32 b1) + zext (popcount32 b2)
+    unassigned = (~assigned) && allCellsMask
+    (best0, score0) = selectBranchBand (first, 0) unassigned 0 b0
+    (best1, score1) = selectBranchBand (best0, score0) unassigned 27 b1
+    (best2, _) = selectBranchBand (best1, score1) unassigned 54 b2
+
+maskToDigit : [16] -> [8]
+maskToDigit mask =
+    if mask == 0 then 0 else ctz16 mask + 1
 
 cellDigit : State -> [8] -> [8]
 cellDigit state cell =
-    if mask == 0 then 0 else ctz16 mask + 1
+    maskToDigit (cellCandidates state cell)
+
+extractBand : State -> [8] -> Grid -> Grid
+extractBand state band out =
+    if band >= 3 then out
+    else [ if (cell >= start) && (cell < start + 27)
+           then cellDigit state cell
+           else out @ cell
+         | cell <- [0..80]
+         ]
   where
-    mask = cellCandidates state cell
+    start = band * 27
 
 extractSolution : State -> Grid
 extractSolution state =

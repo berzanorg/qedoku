@@ -308,6 +308,34 @@ step_propagate_ov <- llvm_verify bitcode "root.stepPropagate"
 scan_min_candidates_ov <- llvm_verify bitcode "kernels.scanMinCandidates" [] false
     (scan_mask_spec {{ scanMinCandidates }}) (w4_unint_z3 []);
 
+let step_select_branch_cell_band_spec = do {
+    mask <- llvm_fresh_var "mask" (llvm_int 32);
+    mask_ptr <- llvm_alloc (llvm_int 32);
+    llvm_points_to mask_ptr (llvm_term mask);
+
+    best_cell <- llvm_fresh_var "best_cell" (llvm_int 8);
+    best_cell_ptr <- llvm_alloc (llvm_int 8);
+    llvm_points_to best_cell_ptr (llvm_term best_cell);
+
+    best_score <- llvm_fresh_var "best_score" (llvm_int 8);
+    best_score_ptr <- llvm_alloc (llvm_int 8);
+    llvm_points_to best_score_ptr (llvm_term best_score);
+
+    unassigned <- llvm_fresh_var "unassigned" band_vec_t;
+    band_start <- llvm_fresh_var "band_start" (llvm_int 8);
+
+    llvm_execute_func [mask_ptr, best_cell_ptr, best_score_ptr, llvm_term unassigned, llvm_term band_start];
+
+    let result = {{ stepSelectBranchCellBand (mask, best_cell, best_score) unassigned band_start }};
+    llvm_points_to mask_ptr (llvm_term {{ result.1 }});
+    llvm_points_to best_cell_ptr (llvm_term {{ result.2 }});
+    llvm_points_to best_score_ptr (llvm_term {{ result.3 }});
+    llvm_return (llvm_term {{ [result.0] }});
+};
+
+step_select_branch_cell_band_ov <- llvm_verify bitcode "root.stepSelectBranchCellBand" [] false
+    step_select_branch_cell_band_spec (w4_unint_z3 []);
+
 let select_branch_cell_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
     assigned <- llvm_fresh_var "assigned" band_vec_t;
@@ -320,9 +348,18 @@ let select_branch_cell_spec = do {
 };
 
 select_branch_cell_ov <- llvm_verify bitcode "root.selectBranchCell"
-    [scan_min_candidates_ov, find_first_cell_ov]
+    [scan_min_candidates_ov, find_first_cell_ov, step_select_branch_cell_band_ov]
     false select_branch_cell_spec
-    (w4_unint_z3 ["scanMinCandidates", "findFirstCell"]);
+    (w4_unint_z3 ["scanMinCandidates", "findFirstCell", "stepSelectBranchCellBand"]);
+
+let mask_to_digit_spec = do {
+    mask <- llvm_fresh_var "mask" (llvm_int 16);
+    llvm_execute_func [llvm_term mask];
+    llvm_return (llvm_term {{ maskToDigit mask }});
+};
+
+mask_to_digit_ov <- llvm_verify bitcode "root.maskToDigit" [] false
+    mask_to_digit_spec (w4_unint_z3 []);
 
 let cell_digit_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
@@ -338,9 +375,31 @@ let cell_digit_spec = do {
 };
 
 cell_digit_ov <- llvm_verify bitcode "root.cellDigit"
-    [cell_candidates_ov]
+    [cell_candidates_ov, mask_to_digit_ov]
     false cell_digit_spec
-    (w4_unint_z3 ["cellCandidates"]);
+    (w4_unint_z3 ["cellCandidates", "maskToDigit"]);
+
+let extract_band_spec band_val = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_readonly_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    out <- llvm_fresh_var "out" (llvm_array 81 (llvm_int 8));
+    out_ptr <- llvm_alloc (llvm_array 81 (llvm_int 8));
+    llvm_points_to out_ptr (llvm_term out);
+
+    llvm_execute_func [state_ptr, llvm_term band_val, out_ptr];
+
+    llvm_points_to out_ptr (llvm_term {{ extractBand (candidates, assigned) band_val out }});
+};
+
+extract_band_0_ov <- llvm_verify bitcode "root.extractBand" [mask_to_digit_ov] false
+    (extract_band_spec {{ 0 : [8] }}) (w4_unint_z3 ["maskToDigit"]);
+extract_band_1_ov <- llvm_verify bitcode "root.extractBand" [mask_to_digit_ov] false
+    (extract_band_spec {{ 1 : [8] }}) (w4_unint_z3 ["maskToDigit"]);
+extract_band_2_ov <- llvm_verify bitcode "root.extractBand" [mask_to_digit_ov] false
+    (extract_band_spec {{ 2 : [8] }}) (w4_unint_z3 ["maskToDigit"]);
 
 let extract_solution_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
@@ -356,7 +415,7 @@ let extract_solution_spec = do {
 };
 
 extract_solution_ov <- llvm_verify bitcode "root.extractSolution"
-    [cell_digit_ov]
+    [extract_band_0_ov, extract_band_1_ov, extract_band_2_ov]
     false extract_solution_spec
     (w4_unint_z3 ["cellDigit"]);
 

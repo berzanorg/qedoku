@@ -89,16 +89,17 @@ fn applyClue(ok: bool, state: *State, cell: u8, clue: u8) callconv(.c) bool {
 
 /// Initializes `out` from `puzzle`, returning `false` on an invalid clue or immediate contradiction.
 pub fn initState(puzzle: *const Grid, out: *State) callconv(.c) bool {
-    out.* = .{
+    var local: State = .{
         .candidates = @splat(@as([4]u32, all_cells_mask)),
         .assigned = @splat(0),
     };
 
     var ok = true;
     for (0..cell_count) |cell| {
-        ok = applyClue(ok, out, @intCast(cell), puzzle[cell]);
+        ok = applyClue(ok, &local, @intCast(cell), puzzle[cell]);
     }
 
+    out.* = local;
     return ok;
 }
 
@@ -200,34 +201,287 @@ pub fn stepPropagate(state: *State) callconv(.c) StepStatus {
     return stepBoxLine(state);
 }
 
-/// Repeatedly propagates forced assignments and locked candidates until fixpoint or contradiction.
-pub fn propagate(state: *State) callconv(.c) bool {
-    while (true) {
-        switch (stepPropagate(state)) {
-            .progress => {},
-            .done => return true,
-            .contradiction => return false,
+const all_digits_mask: u16 = 0x1FF;
+
+// Naked singles already have 0 in every other digit's bitboard, so only digit_index changes.
+inline fn assignNakedSingleLocal(
+    candidates: *[side_length]BandVec,
+    assigned: *BandVec,
+    cell: usize,
+    digit_index: usize,
+) u16 {
+    const cell_vec: BandVec = cell_masks[cell];
+    const peer_clear_vec: BandVec = peer_clear_masks[cell];
+    inline for (0..side_length) |d| {
+        if (d == digit_index) {
+            candidates[d] = (candidates[d] & peer_clear_vec) | cell_vec;
         }
     }
+    assigned.* |= cell_vec;
+    return @as(u16, 1) << @intCast(digit_index);
 }
 
-/// Selects an unassigned cell with the fewest remaining candidates, or `cell_count` if all are assigned.
+inline fn assignCellLocal(
+    candidates: *[side_length]BandVec,
+    assigned: *BandVec,
+    cell: usize,
+    digit_index: usize,
+) u16 {
+    const cell_vec: BandVec = cell_masks[cell];
+    const peer_clear_vec: BandVec = peer_clear_masks[cell];
+    const clear_cell = ~cell_vec;
+    var dirty: u16 = @as(u16, 1) << @intCast(digit_index);
+    inline for (0..side_length) |d| {
+        if (d == digit_index) {
+            candidates[d] = (candidates[d] & peer_clear_vec) | cell_vec;
+        } else {
+            const prev = candidates[d];
+            const next = prev & clear_cell;
+            const changed = ((prev[0] ^ next[0]) | (prev[1] ^ next[1]) | (prev[2] ^ next[2])) != 0;
+            if (changed) dirty |= @as(u16, 1) << @intCast(d);
+            candidates[d] = next;
+        }
+    }
+    assigned.* |= cell_vec;
+    return dirty;
+}
+
+inline fn drainNakedSingles(
+    candidates: *[side_length]BandVec,
+    assigned: *BandVec,
+    hidden_dirty: *u16,
+    box_dirty: *u16,
+) StepStatus {
+    var one: BandVec = @splat(0);
+    var two: BandVec = @splat(0);
+    inline for (0..side_length) |d| {
+        two |= one & candidates[d];
+        one |= candidates[d];
+    }
+    const empty = all_cells_mask & ~one;
+    if ((empty[0] | empty[1] | empty[2]) != 0) return .contradiction;
+
+    const unassigned = ~assigned.* & all_cells_mask;
+    const singles = one & ~two & unassigned;
+    if ((singles[0] | singles[1] | singles[2]) == 0) return .done;
+
+    var assigned_any = false;
+    inline for (0..3) |band| {
+        var mask = singles[band] & all_band_cells;
+        while (mask != 0) {
+            const bit: u5 = @intCast(@ctz(mask));
+            mask &= mask - 1;
+            const bit_mask = @as(u32, 1) << bit;
+            if ((assigned.*[band] & bit_mask) != 0) continue;
+
+            var candidate_mask: u16 = 0;
+            inline for (0..side_length) |d| {
+                const present: u16 = @intFromBool((candidates[d][band] & bit_mask) != 0);
+                candidate_mask |= present << @intCast(d);
+            }
+            if (candidate_mask == 0) return .contradiction;
+
+            const digit_index: usize = @ctz(candidate_mask);
+            const cell: usize = band * band_cell_count + bit;
+            const dirty = assignNakedSingleLocal(candidates, assigned, cell, digit_index);
+            hidden_dirty.* |= dirty;
+            box_dirty.* |= dirty;
+            assigned_any = true;
+        }
+    }
+    return if (assigned_any) .progress else .done;
+}
+
+inline fn drainHiddenSingles(
+    candidates: *[side_length]BandVec,
+    assigned: *BandVec,
+    hidden_dirty: *u16,
+    box_dirty: *u16,
+) StepStatus {
+    if (hidden_dirty.* == 0) return .done;
+
+    var progress = false;
+    inline for (0..side_length) |d| {
+        const digit_bit: u16 = @as(u16, 1) << @intCast(d);
+        if ((hidden_dirty.* & digit_bit) != 0) {
+            hidden_dirty.* &= ~digit_bit;
+            const singles = scanHiddenSinglesForDigit(candidates[d], assigned.*);
+            if ((singles[0] | singles[1] | singles[2]) != 0) {
+                inline for (0..3) |band| {
+                    var mask = singles[band] & all_band_cells;
+                    while (mask != 0) {
+                        const bit: u5 = @intCast(@ctz(mask));
+                        mask &= mask - 1;
+                        const bit_mask = @as(u32, 1) << bit;
+                        if ((candidates[d][band] & bit_mask) == 0) return .contradiction;
+                        if ((assigned.*[band] & bit_mask) != 0) continue;
+                        const cell: usize = band * band_cell_count + bit;
+                        const dirty = assignCellLocal(candidates, assigned, cell, d);
+                        hidden_dirty.* |= dirty;
+                        box_dirty.* |= dirty;
+                        progress = true;
+                    }
+                }
+            }
+        }
+    }
+    return if (progress) .progress else .done;
+}
+
+inline fn drainBoxLine(
+    candidates: *[side_length]BandVec,
+    hidden_dirty: *u16,
+    box_dirty: *u16,
+) bool {
+    if (box_dirty.* == 0) return false;
+
+    var progress = false;
+    inline for (0..side_length) |d| {
+        const digit_bit: u16 = @as(u16, 1) << @intCast(d);
+        if ((box_dirty.* & digit_bit) != 0) {
+            box_dirty.* &= ~digit_bit;
+            const prev = candidates[d];
+            const next = reduceBoxLineForDigit(prev);
+            const diff = (prev ^ next) & all_cells_mask;
+            if ((diff[0] | diff[1] | diff[2]) != 0) {
+                candidates[d] = next;
+                hidden_dirty.* |= digit_bit;
+                progress = true;
+            }
+        }
+    }
+    return progress;
+}
+
+/// Repeatedly propagates forced assignments and locked candidates until fixpoint or contradiction.
+pub fn propagate(state: *State) callconv(.c) bool {
+    return propagateWithDirty(state, all_digits_mask);
+}
+
+fn propagateWithDirty(state: *State, initial_dirty: u16) bool {
+    var candidates: [side_length]BandVec = undefined;
+    inline for (0..side_length) |d| {
+        candidates[d] = state.candidates[d];
+    }
+    var assigned: BandVec = state.assigned;
+    var hidden_dirty: u16 = initial_dirty;
+    var box_dirty: u16 = initial_dirty;
+
+    while (true) {
+        switch (drainNakedSingles(&candidates, &assigned, &hidden_dirty, &box_dirty)) {
+            .progress => continue,
+            .contradiction => return false,
+            .done => {},
+        }
+        if ((assigned[0] & assigned[1] & assigned[2] & all_band_cells) == all_band_cells) break;
+
+        switch (drainHiddenSingles(&candidates, &assigned, &hidden_dirty, &box_dirty)) {
+            .progress => continue,
+            .contradiction => return false,
+            .done => {},
+        }
+        if (drainBoxLine(&candidates, &hidden_dirty, &box_dirty)) continue;
+        break;
+    }
+
+    inline for (0..side_length) |d| {
+        state.candidates[d] = candidates[d];
+    }
+    state.assigned = assigned;
+    return true;
+}
+
+fn stepSelectBranchCellBand(
+    mask: *u32,
+    best_cell: *u8,
+    best_score: *u8,
+    unassigned: BandVec,
+    band_start: u8,
+) callconv(.c) bool {
+    const band_mask = mask.* & all_band_cells;
+    if (band_mask == 0 or band_start > cell_count - band_cell_count) return false;
+
+    const bit: u5 = @intCast(@ctz(band_mask));
+    mask.* = band_mask & (band_mask - 1);
+    const cell: u8 = band_start + bit;
+
+    const peers = unassigned & ~@as(BandVec, peer_clear_masks[cell]);
+    const score: u8 = @intCast(@as(u32, @popCount(peers[0])) + @popCount(peers[1]) + @popCount(peers[2]));
+    if (score > best_score.*) {
+        best_score.* = score;
+        best_cell.* = cell;
+    }
+    return true;
+}
+
+/// Selects an unassigned cell with the fewest remaining candidates, tie-breaking by unassigned peers.
 pub fn selectBranchCell(state: *const State) callconv(.c) u8 {
-    return findFirstCell(scanMinCandidates(state));
+    const min_mask = scanMinCandidates(state);
+    const first = findFirstCell(min_mask);
+    if (first == cell_count) return cell_count;
+
+    const b0 = min_mask[0] & all_band_cells;
+    const b1 = min_mask[1] & all_band_cells;
+    const b2 = min_mask[2] & all_band_cells;
+    if ((@as(u32, @popCount(b0)) + @popCount(b1) + @popCount(b2)) == 1) return first;
+
+    const assigned: BandVec = state.assigned;
+    const unassigned = ~assigned & all_cells_mask;
+    var best_cell: u8 = first;
+    var best_score: u8 = 0;
+
+    inline for (0..3) |band| {
+        var mask = min_mask[band] & all_band_cells;
+        if (mask != 0) {
+            for (0..8) |_| {
+                if (!stepSelectBranchCellBand(
+                    &mask,
+                    &best_cell,
+                    &best_score,
+                    unassigned,
+                    @intCast(band * band_cell_count),
+                )) break;
+            }
+        }
+    }
+    return best_cell;
 }
 
-/// Returns the lowest candidate digit (1 through 9) at `cell`, or `0` if none remain.
-pub fn cellDigit(state: *const State, cell: u8) callconv(.c) u8 {
-    const mask = cellCandidates(state, cell);
+fn maskToDigit(mask: u16) callconv(.c) u8 {
     if (mask == 0) return 0;
     return @as(u8, @intCast(@ctz(mask))) + 1;
 }
 
+/// Returns the lowest candidate digit (1 through 9) at `cell`, or `0` if none remain.
+pub fn cellDigit(state: *const State, cell: u8) callconv(.c) u8 {
+    return maskToDigit(cellCandidates(state, cell));
+}
+
+fn extractBand(state: *const State, band: u8, out: *Grid) callconv(.c) void {
+    if (band >= 3) return;
+    const band_index: usize = band;
+    const band_start: usize = band_index * band_cell_count;
+    var band_candidates: [side_length]u32 = undefined;
+    inline for (0..side_length) |d| {
+        band_candidates[d] = state.candidates[d][band_index];
+    }
+    for (0..band_cell_count) |bit| {
+        var mask: u16 = 0;
+        inline for (0..side_length) |d| {
+            mask |= @as(u16, @intCast(band_candidates[d] & 1)) << @intCast(d);
+            band_candidates[d] >>= 1;
+        }
+        out[band_start + bit] = maskToDigit(mask);
+    }
+}
+
 /// Extracts each cell's lowest candidate digit (1 through 9, or `0` if empty) into `out`.
 pub fn extractSolution(state: *const State, out: *Grid) callconv(.c) void {
-    for (0..cell_count) |cell| {
-        out[cell] = cellDigit(state, @intCast(cell));
-    }
+    // Initialize out so SAW's compositional band proofs see a defined buffer.
+    out.* = @splat(0);
+    extractBand(state, 0, out);
+    extractBand(state, 1, out);
+    extractBand(state, 2, out);
 }
 
 /// Initializes `frame.cell` and `frame.remaining` for `frame.state`, returning `false` if solved.
@@ -253,6 +507,7 @@ pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
     if (limit == 0) return 0;
 
     var stack: [cell_count + 1]Frame = undefined;
+    var frame_dirty: [cell_count + 1]u16 = undefined;
     if (!initState(puzzle, &stack[0].state)) return 0;
     if (!propagate(&stack[0].state)) return 0;
 
@@ -260,6 +515,7 @@ pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
         extractSolution(&stack[0].state, out);
         return 1;
     }
+    frame_dirty[0] = stack[0].remaining;
 
     var depth: usize = 1;
     var count: u8 = 0;
@@ -269,13 +525,14 @@ pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
             depth -= 1;
             continue;
         }
-        if (!propagate(&stack[depth].state)) continue;
+        if (!propagateWithDirty(&stack[depth].state, frame_dirty[depth - 1])) continue;
         if (!initFrame(&stack[depth])) {
             if (count == 0) extractSolution(&stack[depth].state, out);
             count += 1;
             if (count >= limit) return count;
             continue;
         }
+        frame_dirty[depth] = stack[depth].remaining;
         depth += 1;
     }
 
@@ -454,6 +711,18 @@ test "selectBranchCell chooses the minimum candidate unassigned cell or cell_cou
         state.candidates[d][1] &= ~@as(u32, 1 << 4);
     }
     try std.testing.expectEqual(@as(u8, 31), selectBranchCell(&state));
+
+    // When two cells tie on minimum candidate count, prefer the one with more unassigned peers.
+    var tied_state: State = .{
+        .candidates = @splat(@as([4]u32, all_cells_mask)),
+        .assigned = @splat(0),
+    };
+    try std.testing.expect(assignCell(&tied_state, 1, 9));
+    for (2..side_length) |d| {
+        tied_state.candidates[d][0] &= ~@as(u32, 1 << 0);
+        tied_state.candidates[d][1] &= ~@as(u32, 1 << 13);
+    }
+    try std.testing.expectEqual(@as(u8, 40), selectBranchCell(&tied_state));
 
     state.assigned = all_cells_mask;
     try std.testing.expectEqual(@as(u8, cell_count), selectBranchCell(&state));
