@@ -133,10 +133,20 @@ fn initChunk(
     if (!ok or base > cell_count - 16) return ok;
     const active = nonZeroMask16(puzzle, base);
     if (active == 0) return true;
-    var cur_ok = initMask4(true, candidates, placed, puzzle, base, @truncate(active));
-    cur_ok = initMask4(cur_ok, candidates, placed, puzzle, base + 4, @truncate(active >> 4));
-    cur_ok = initMask4(cur_ok, candidates, placed, puzzle, base + 8, @truncate(active >> 8));
-    return initMask4(cur_ok, candidates, placed, puzzle, base + 12, @truncate(active >> 12));
+    var cur_ok = true;
+    if ((active & 0x000F) != 0) {
+        cur_ok = initMask4(cur_ok, candidates, placed, puzzle, base, @truncate(active));
+    }
+    if ((active & 0x00F0) != 0) {
+        cur_ok = initMask4(cur_ok, candidates, placed, puzzle, base + 4, @truncate(active >> 4));
+    }
+    if ((active & 0x0F00) != 0) {
+        cur_ok = initMask4(cur_ok, candidates, placed, puzzle, base + 8, @truncate(active >> 8));
+    }
+    if ((active & 0xF000) != 0) {
+        cur_ok = initMask4(cur_ok, candidates, placed, puzzle, base + 12, @truncate(active >> 12));
+    }
+    return cur_ok;
 }
 
 /// Initializes `out` from `puzzle`, returning `false` on an invalid clue or immediate contradiction.

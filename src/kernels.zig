@@ -179,15 +179,30 @@ pub fn scanBivalue(state: *const State) callconv(.c) BandVec {
     const candidates: *const [side_length]BandVec = @ptrCast(&state.candidates);
     const assigned: *const BandVec = @ptrCast(&state.assigned);
 
-    var one: BandVec = @splat(0);
-    var two: BandVec = @splat(0);
-    var three: BandVec = @splat(0);
-    inline for (0..side_length) |d| {
-        const c = candidates[d];
-        three |= two & c;
-        two |= one & c;
-        one |= c;
-    }
+    // Pairwise tree reduction shortens the dependency chain for (two, three).
+    const o01 = candidates[0] | candidates[1];
+    const t01 = candidates[0] & candidates[1];
+    const o23 = candidates[2] | candidates[3];
+    const t23 = candidates[2] & candidates[3];
+    const o45 = candidates[4] | candidates[5];
+    const t45 = candidates[4] & candidates[5];
+    const o67 = candidates[6] | candidates[7];
+    const t67 = candidates[6] & candidates[7];
+
+    const o03 = o01 | o23;
+    const t03 = t01 | t23 | (o01 & o23);
+    const h03 = (t01 & o23) | (o01 & t23);
+
+    const o47 = o45 | o67;
+    const t47 = t45 | t67 | (o45 & o67);
+    const h47 = (t45 & o67) | (o45 & t67);
+
+    const o07 = o03 | o47;
+    const t07 = t03 | t47 | (o03 & o47);
+    const h07 = h03 | h47 | (t03 & o47) | (o03 & t47);
+
+    const two = t07 | (o07 & candidates[8]);
+    const three = h07 | (t07 & candidates[8]);
 
     const unassigned = ~assigned.* & all_cells_mask;
     return two & ~three & unassigned;

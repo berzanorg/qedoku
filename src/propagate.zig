@@ -280,30 +280,38 @@ inline fn drainBoxLine(
     return progress;
 }
 
-inline fn propagateLoop(
-    candidates: *[side_length]BandVec,
-    assigned: *BandVec,
+fn propagateState(
+    initial_candidates: [side_length]BandVec,
+    initial_assigned: BandVec,
+    destination: *State,
     initial_dirty: u16,
 ) bool {
+    var candidates = initial_candidates;
+    var assigned = initial_assigned;
     var hidden_dirty: u16 = initial_dirty;
     var box_dirty: u16 = initial_dirty;
 
     while (true) {
-        switch (drainNakedSingles(candidates, assigned, &hidden_dirty, &box_dirty)) {
+        switch (drainNakedSingles(&candidates, &assigned, &hidden_dirty, &box_dirty)) {
             .progress => continue,
             .contradiction => return false,
             .done => {},
         }
-        if ((assigned.*[0] & assigned.*[1] & assigned.*[2] & all_band_cells) == all_band_cells) break;
+        if ((assigned[0] & assigned[1] & assigned[2] & all_band_cells) == all_band_cells) break;
 
-        switch (drainHiddenSingles(candidates, assigned, &hidden_dirty, &box_dirty)) {
+        switch (drainHiddenSingles(&candidates, &assigned, &hidden_dirty, &box_dirty)) {
             .progress => continue,
             .contradiction => return false,
             .done => {},
         }
-        if (drainBoxLine(candidates, &hidden_dirty, &box_dirty)) continue;
+        if (drainBoxLine(&candidates, &hidden_dirty, &box_dirty)) continue;
         break;
     }
+
+    inline for (0..side_length) |d| {
+        destination.candidates[d] = candidates[d];
+    }
+    destination.assigned = assigned;
     return true;
 }
 
@@ -318,14 +326,7 @@ pub fn propagateWithDirty(state: *State, initial_dirty: u16) bool {
     inline for (0..side_length) |d| {
         candidates[d] = state.candidates[d];
     }
-    var assigned: BandVec = state.assigned;
-    if (!propagateLoop(&candidates, &assigned, initial_dirty)) return false;
-
-    inline for (0..side_length) |d| {
-        state.candidates[d] = candidates[d];
-    }
-    state.assigned = assigned;
-    return true;
+    return propagateState(candidates, state.assigned, state, initial_dirty);
 }
 
 /// Assigns `digit_index` at `cell` from `source` in registers and propagates, writing `destination` only on success.
@@ -350,14 +351,8 @@ pub fn propagateAfterAssign(
             candidates[d] = current & clear_cell;
         }
     }
-    var assigned: BandVec = @as(BandVec, source.assigned) | cell_vec;
-    if (!propagateLoop(&candidates, &assigned, initial_dirty)) return false;
-
-    inline for (0..side_length) |d| {
-        destination.candidates[d] = candidates[d];
-    }
-    destination.assigned = assigned;
-    return true;
+    const assigned: BandVec = @as(BandVec, source.assigned) | cell_vec;
+    return propagateState(candidates, assigned, destination, initial_dirty);
 }
 
 test "propagateNakedSingles solves forced cells and detects contradictions" {

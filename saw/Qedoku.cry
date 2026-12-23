@@ -168,12 +168,13 @@ initChunk : (Bit, [9]BandVec, [9]BandVec) -> Grid -> [8] -> (Bit, [9]BandVec, [9
 initChunk (ok, candidates, placed) puzzle base =
     if ~ok || (base > 65) then (ok, candidates, placed)
     else if nz == 0 then (True, candidates, placed)
-    else initMask4 (ok2, c2, p2) puzzle (base + 12) (drop (nz >> 12) : [8])
+    else if (nz && 0xf000) != 0 then initMask4 (ok2, c2, p2) puzzle (base + 12) (drop (nz >> 12) : [8])
+    else (ok2, c2, p2)
   where
     nz = nonZeroMask16 puzzle base
-    (ok0, c0, p0) = initMask4 (True, candidates, placed) puzzle base (drop nz : [8])
-    (ok1, c1, p1) = initMask4 (ok0, c0, p0) puzzle (base + 4) (drop (nz >> 4) : [8])
-    (ok2, c2, p2) = initMask4 (ok1, c1, p1) puzzle (base + 8) (drop (nz >> 8) : [8])
+    (ok0, c0, p0) = if (nz && 0x000f) != 0 then initMask4 (True, candidates, placed) puzzle base (drop nz : [8]) else (True, candidates, placed)
+    (ok1, c1, p1) = if (nz && 0x00f0) != 0 then initMask4 (ok0, c0, p0) puzzle (base + 4) (drop (nz >> 4) : [8]) else (ok0, c0, p0)
+    (ok2, c2, p2) = if (nz && 0x0f00) != 0 then initMask4 (ok1, c1, p1) puzzle (base + 8) (drop (nz >> 8) : [8]) else (ok1, c1, p1)
 
 initState : Grid -> (Bit, State)
 initState puzzle =
