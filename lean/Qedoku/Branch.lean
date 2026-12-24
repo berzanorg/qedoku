@@ -84,6 +84,56 @@ def stepSelectBranchCellBand (acc : UInt32 × UInt8 × UInt8) (unassigned : Band
     else
       (false, nextMask, bestCell, bestScore)
 
+def bivalueCellScore (state : State) (bivalue : BandVec) (cell : Fin 81) (d0 d1 : Fin 9) : UInt8 :=
+  let c01 := bandVecOr (state.candidates d0) (state.candidates d1)
+  let peers := bandVecAnd c01 (bandVecNot (peerClearMask cell))
+  let trig := bandVecAnd peers bivalue
+  let trigCount := popcount32 (trig ⟨0, by omega⟩) + popcount32 (trig ⟨1, by omega⟩) +
+    popcount32 (trig ⟨2, by omega⟩)
+  let peerCount := popcount32 (peers ⟨0, by omega⟩) + popcount32 (peers ⟨1, by omega⟩) +
+    popcount32 (peers ⟨2, by omega⟩)
+  trigCount * 3 + peerCount
+
+def stepSelectBivalueBand (acc : UInt32 × UInt8 × UInt8) (state : State) (bivalue : BandVec)
+    (band : UInt8) : Bool × UInt32 × UInt8 × UInt8 :=
+  let (mask, bestCell, bestScore) := acc
+  let m := mask &&& allBandCells
+  if m == 0 || band >= 3 then
+    (false, mask, bestCell, bestScore)
+  else
+    let bit := ctz27 m
+    let nextMask := m &&& (m - 1)
+    let cell := band * 27 + bit
+    if hlt : cell.toNat < 81 then
+      let cands := cellCandidates state cell
+      let rem := cands &&& (cands - 1)
+      if cands == 0 || rem == 0 then
+        (true, nextMask, bestCell, bestScore)
+      else
+        let d0 := ctz16 cands
+        let d1 := ctz16 rem
+        if hd : d0.toNat < 9 ∧ d1.toNat < 9 then
+          let score := bivalueCellScore state bivalue ⟨cell.toNat, hlt⟩ ⟨d0.toNat, hd.1⟩ ⟨d1.toNat, hd.2⟩
+          if score > bestScore then
+            (true, nextMask, cell, score)
+          else
+            (true, nextMask, bestCell, bestScore)
+        else
+          (true, nextMask, bestCell, bestScore)
+    else
+      (false, nextMask, bestCell, bestScore)
+
+def selectBivalueBand (best : UInt8 × UInt8) (state : State) (bivalue : BandVec) (band : UInt8)
+    (initMask : UInt32) : UInt8 × UInt8 :=
+  let m0 := initMask &&& allBandCells
+  let step : Bool × UInt32 × UInt8 × UInt8 → Nat → Bool × UInt32 × UInt8 × UInt8 :=
+    fun (cont, mask, curCell, curScore) _ =>
+      if !cont then (false, mask, curCell, curScore)
+      else stepSelectBivalueBand (mask, curCell, curScore) state bivalue band
+  let (_, _, finalCell, finalScore) :=
+    (List.range 3).foldl step (m0 != 0, m0, best.1, best.2)
+  (finalCell, finalScore)
+
 def selectBranchBand (best : UInt8 × UInt8) (unassigned : BandVec) (bandStart : UInt8)
     (initMask : UInt32) : UInt8 × UInt8 :=
   let m0 := initMask &&& allBandCells
@@ -97,7 +147,8 @@ def selectBranchBand (best : UInt8 × UInt8) (unassigned : BandVec) (bandStart :
 
 def selectBranchCell (state : State) : UInt8 :=
   let bivalue := scanBivalue state
-  let minMask := if vecNonZero bivalue then bivalue else scanMinCandidates state
+  let hasBivalue := vecNonZero bivalue
+  let minMask := if hasBivalue then bivalue else scanMinCandidates state
   let first := findFirstCell minMask
   if first == 81 then 81
   else
@@ -107,6 +158,10 @@ def selectBranchCell (state : State) : UInt8 :=
     let total : UInt32 :=
       (popcount32 b0).toUInt32 + (popcount32 b1).toUInt32 + (popcount32 b2).toUInt32
     if total == 1 then first
+    else if hasBivalue then
+      let best0 := selectBivalueBand (first, 0) state bivalue 0 b0
+      let best1 := selectBivalueBand best0 state bivalue 1 b1
+      (selectBivalueBand best1 state bivalue 2 b2).1
     else
       let unassigned := bandVecAnd (bandVecNot state.assigned) allCellsMask
       let best0 := selectBranchBand (first, 0) unassigned 0 b0
@@ -318,6 +373,104 @@ private theorem selectBranchBand_preserves (minMask unassigned : BandVec) (b : F
     simp only [UInt32.toBitVec_and, BitVec.getLsbD_and, Bool.and_eq_true] at hbit ⊢
     exact hbit.1
 
+private theorem selectBivalueBand_preserves (minMask : BandVec) (state : State) (bivalue : BandVec)
+    (b : Fin 3) (best : UInt8 × UInt8) (initMask : UInt32)
+    (hinit : ∃ h : best.1.toNat < 81, hasCellBit minMask ⟨best.1.toNat, h⟩ = true)
+    (hmask : ∀ k < 27, (initMask &&& allBandCells).toBitVec.getLsbD k = true →
+      (minMask ⟨b.val, by omega⟩).toBitVec.getLsbD k = true) :
+    let res := selectBivalueBand best state bivalue (UInt8.ofNat b.val) initMask
+    ∃ h : res.1.toNat < 81, hasCellBit minMask ⟨res.1.toNat, h⟩ = true := by
+  have hInv : ∀ (ns : List Nat) (st : Bool × UInt32 × UInt8 × UInt8),
+      (∃ h : st.2.2.1.toNat < 81, hasCellBit minMask ⟨st.2.2.1.toNat, h⟩ = true) →
+      (∀ k < 27, (st.2.1 &&& allBandCells).toBitVec.getLsbD k = true →
+        (minMask ⟨b.val, by omega⟩).toBitVec.getLsbD k = true) →
+      let res := ns.foldl
+        (fun (cont, mask, curCell, curScore) _ =>
+          if !cont then (false, mask, curCell, curScore)
+          else stepSelectBivalueBand (mask, curCell, curScore) state bivalue (UInt8.ofNat b.val))
+        st
+      ∃ h : res.2.2.1.toNat < 81, hasCellBit minMask ⟨res.2.2.1.toNat, h⟩ = true := by
+    intro ns
+    induction ns with
+    | nil =>
+      intro st hbc _
+      exact hbc
+    | cons _ rest ih =>
+      intro st hbc hsub
+      dsimp only [List.foldl]
+      rcases st with ⟨cont, mask, bc, bs⟩
+      cases cont with
+      | false =>
+        exact ih (false, mask, bc, bs) hbc hsub
+      | true =>
+        dsimp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, stepSelectBivalueBand]
+        by_cases hstop : ((mask &&& allBandCells) == 0 || (UInt8.ofNat b.val >= 3)) = true
+        · simp only [hstop, ↓reduceIte]
+          exact ih (false, mask, bc, bs) hbc hsub
+        · simp only [hstop, Bool.false_eq_true, ↓reduceIte]
+          have hne0 : mask &&& allBandCells ≠ 0 := by
+            intro hz
+            have : ((mask &&& allBandCells) == 0 || (UInt8.ofNat b.val >= 3)) = true := by
+              simp [hz]
+            exact hstop this
+          have hctz := ctz27_spec mask hne0
+          have hsubNext : ∀ k < 27,
+              (((mask &&& allBandCells) &&& ((mask &&& allBandCells) - 1)) &&& allBandCells).toBitVec.getLsbD k = true →
+              (minMask ⟨b.val, by omega⟩).toBitVec.getLsbD k = true := by
+            intro k hk hbit
+            simp only [UInt32.toBitVec_and, BitVec.getLsbD_and, Bool.and_eq_true] at hbit
+            exact hsub k hk (by simpa [UInt32.toBitVec_and, BitVec.getLsbD_and] using hbit.1.1)
+          have hcellEq : (UInt8.ofNat b.val * 27 + ctz27 (mask &&& allBandCells)).toNat =
+              27 * b.val + (ctz27 (mask &&& allBandCells)).toNat := by
+            rw [UInt8.toNat_add, UInt8.toNat_mul, UInt8.toNat_ofNat']
+            have h27 : (27 : UInt8).toNat = 27 := by decide
+            rw [h27]
+            have := hctz.1
+            omega
+          have hcellLt : (UInt8.ofNat b.val * 27 + ctz27 (mask &&& allBandCells)).toNat < 81 := by
+            have := hctz.1; omega
+          have hcellBit : hasCellBit minMask
+              ⟨(UInt8.ofNat b.val * 27 + ctz27 (mask &&& allBandCells)).toNat, hcellLt⟩ = true := by
+            unfold hasCellBit
+            have hband : cellBand ⟨(UInt8.ofNat b.val * 27 + ctz27 (mask &&& allBandCells)).toNat, hcellLt⟩ =
+                ⟨b.val, by omega⟩ := by
+              ext; dsimp [cellBand]; have := hctz.1; omega
+            have hpos : cellBitPos ⟨(UInt8.ofNat b.val * 27 + ctz27 (mask &&& allBandCells)).toNat, hcellLt⟩ =
+                (ctz27 (mask &&& allBandCells)).toNat := by
+              unfold cellBitPos; dsimp only; have := hctz.1; omega
+            rw [hband, hpos]
+            apply hsub _ hctz.1
+            rw [UInt32.toBitVec_and, BitVec.getLsbD_and,
+              allBandCells_getLsbD ⟨(ctz27 (mask &&& allBandCells)).toNat, hctz.1⟩, Bool.and_true]
+            exact hctz.2
+          simp only [hcellLt, ↓reduceDIte]
+          by_cases hrem : ((cellCandidates state (UInt8.ofNat b.val * 27 + ctz27 (mask &&& allBandCells)) == 0) ||
+              ((cellCandidates state (UInt8.ofNat b.val * 27 + ctz27 (mask &&& allBandCells)) &&&
+                (cellCandidates state (UInt8.ofNat b.val * 27 + ctz27 (mask &&& allBandCells)) - 1)) == 0)) = true
+          · simp only [hrem, ↓reduceIte]
+            exact ih _ hbc hsubNext
+          · simp only [hrem, Bool.false_eq_true, ↓reduceIte]
+            by_cases hd : (ctz16 (cellCandidates state (UInt8.ofNat b.val * 27 + ctz27 (mask &&& allBandCells)))).toNat < 9 ∧
+                (ctz16 (cellCandidates state (UInt8.ofNat b.val * 27 + ctz27 (mask &&& allBandCells)) &&&
+                  (cellCandidates state (UInt8.ofNat b.val * 27 + ctz27 (mask &&& allBandCells)) - 1))).toNat < 9
+            · simp only [hd]
+              by_cases hgt : bivalueCellScore state bivalue
+                  ⟨(UInt8.ofNat b.val * 27 + ctz27 (mask &&& allBandCells)).toNat, hcellLt⟩
+                  ⟨_, hd.1⟩ ⟨_, hd.2⟩ > bs
+              · simp only [hgt, ↓reduceIte]
+                exact ih _ ⟨hcellLt, hcellBit⟩ hsubNext
+              · simp only [hgt, ↓reduceIte]
+                exact ih _ hbc hsubNext
+            · simp only [hd, ↓reduceDIte]
+              exact ih _ hbc hsubNext
+  unfold selectBivalueBand
+  apply hInv (List.range 3)
+  · exact hinit
+  · intro k hk hbit
+    apply hmask k hk
+    simp only [UInt32.toBitVec_and, BitVec.getLsbD_and, Bool.and_eq_true] at hbit ⊢
+    exact hbit.1
+
 private theorem selectBranchCell_spec (state : State) :
     let minMask := if vecNonZero (scanBivalue state) then scanBivalue state else scanMinCandidates state
     (findFirstCell minMask = 81 ∧ selectBranchCell state = 81) ∨
@@ -340,24 +493,31 @@ private theorem selectBranchCell_spec (state : State) :
     have hfirst : ∃ h : (findFirstCell minMask).toNat < 81,
         hasCellBit minMask ⟨(findFirstCell minMask).toNat, h⟩ = true :=
       ⟨hlt, findFirstCell_spec minMask hlt⟩
+    have hsubBand : ∀ (b : Fin 3) (k : Nat), k < 27 →
+        (((minMask ⟨b.val, by omega⟩ &&& allBandCells) &&& allBandCells).toBitVec.getLsbD k = true) →
+        (minMask ⟨b.val, by omega⟩).toBitVec.getLsbD k = true := by
+      intro b k _ hb
+      simp only [UInt32.toBitVec_and, BitVec.getLsbD_and, Bool.and_eq_true] at hb
+      exact hb.1.1
     split
     · exact hfirst
-    · have hsubBand : ∀ (b : Fin 3) (k : Nat), k < 27 →
-          (((minMask ⟨b.val, by omega⟩ &&& allBandCells) &&& allBandCells).toBitVec.getLsbD k = true) →
-          (minMask ⟨b.val, by omega⟩).toBitVec.getLsbD k = true := by
-        intro b k _ hb
-        simp only [UInt32.toBitVec_and, BitVec.getLsbD_and, Bool.and_eq_true] at hb
-        exact hb.1.1
-      have h0 := selectBranchBand_preserves minMask
-        (bandVecAnd (bandVecNot state.assigned) allCellsMask) ⟨0, by omega⟩
-        (findFirstCell minMask, 0)
-        (minMask ⟨0, by omega⟩ &&& allBandCells) hfirst (hsubBand ⟨0, by omega⟩)
-      have h1 := selectBranchBand_preserves minMask
-        (bandVecAnd (bandVecNot state.assigned) allCellsMask) ⟨1, by omega⟩
-        _ (minMask ⟨1, by omega⟩ &&& allBandCells) h0 (hsubBand ⟨1, by omega⟩)
-      exact selectBranchBand_preserves minMask
-        (bandVecAnd (bandVecNot state.assigned) allCellsMask) ⟨2, by omega⟩
-        _ (minMask ⟨2, by omega⟩ &&& allBandCells) h1 (hsubBand ⟨2, by omega⟩)
+    · split
+      · have h0 := selectBivalueBand_preserves minMask state (scanBivalue state) ⟨0, by omega⟩
+          (findFirstCell minMask, 0) (minMask ⟨0, by omega⟩ &&& allBandCells) hfirst (hsubBand ⟨0, by omega⟩)
+        have h1 := selectBivalueBand_preserves minMask state (scanBivalue state) ⟨1, by omega⟩
+          _ (minMask ⟨1, by omega⟩ &&& allBandCells) h0 (hsubBand ⟨1, by omega⟩)
+        exact selectBivalueBand_preserves minMask state (scanBivalue state) ⟨2, by omega⟩
+          _ (minMask ⟨2, by omega⟩ &&& allBandCells) h1 (hsubBand ⟨2, by omega⟩)
+      · have h0 := selectBranchBand_preserves minMask
+          (bandVecAnd (bandVecNot state.assigned) allCellsMask) ⟨0, by omega⟩
+          (findFirstCell minMask, 0)
+          (minMask ⟨0, by omega⟩ &&& allBandCells) hfirst (hsubBand ⟨0, by omega⟩)
+        have h1 := selectBranchBand_preserves minMask
+          (bandVecAnd (bandVecNot state.assigned) allCellsMask) ⟨1, by omega⟩
+          _ (minMask ⟨1, by omega⟩ &&& allBandCells) h0 (hsubBand ⟨1, by omega⟩)
+        exact selectBranchBand_preserves minMask
+          (bandVecAnd (bandVecNot state.assigned) allCellsMask) ⟨2, by omega⟩
+          _ (minMask ⟨2, by omega⟩ &&& allBandCells) h1 (hsubBand ⟨2, by omega⟩)
 
 theorem selectBranchCell_le (state : State) : (selectBranchCell state).toNat ≤ 81 := by
   rcases selectBranchCell_spec state with ⟨_, h81⟩ | ⟨hlt, _⟩

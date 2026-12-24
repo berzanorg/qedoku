@@ -494,11 +494,60 @@ popcount32 x = drop b5
     b4 = b3 + (b3 >> 8)
     b5 = (b4 + (b4 >> 16)) && 0x0000003f
 
+countBandBits : BandVec -> [8]
+countBandBits mask =
+    popcount32 ((mask @ 0) && allBandCells) +
+    popcount32 ((mask @ 1) && allBandCells) +
+    popcount32 ((mask @ 2) && allBandCells)
+
 unassignedPeerCount : BandVec -> [8] -> [8]
 unassignedPeerCount unassigned cell =
-    popcount32 (peers @ 0) + popcount32 (peers @ 1) + popcount32 (peers @ 2)
+    countBandBits (unassigned && (~(peerClearMask cell)))
+
+bandCellCandidates : State -> [8] -> [8] -> [16]
+bandCellCandidates (candidates, _) band bit =
+    if (band >= 3) || (bit >= 27) then 0
+    else foldl (||) 0
+        [ if (((candidates @ d) @ band) && bitMask) != 0 then (1 : [16]) << d else 0
+        | d <- [0..8]
+        ]
   where
-    peers = unassigned && (~(peerClearMask cell))
+    bitMask = (1 : [32]) << bit
+
+scoreBivaluePeers : BandVec -> BandVec -> [8] -> [8]
+scoreBivaluePeers c01 bivalue cell =
+    if cell >= 81 then 0
+    else countBandBits (peers && bivalue) * 3 + countBandBits peers
+  where
+    peers = c01 && (~(peerClearMask cell))
+
+stepSelectBivalueBand : ([32], [8], [8]) -> State -> BandVec -> [8] -> (Bit, [32], [8], [8])
+stepSelectBivalueBand (mask, bestCell, bestScore) state bivalue band =
+    if (m == 0) || (band >= 3) then (False, mask, bestCell, bestScore)
+    else if (cands == 0) || (rem == 0) || (d0 >= 9) || (d1 >= 9) then (True, nextMask, bestCell, bestScore)
+    else if score > bestScore then (True, nextMask, cell, score)
+    else (True, nextMask, bestCell, bestScore)
+  where
+    m = mask && allBandCells
+    bit = ctz27 m
+    nextMask = m && (m - 1)
+    cell = band * 27 + bit
+    cands = bandCellCandidates state band bit
+    rem = cands && (cands - 1)
+    d0 = ctz16 cands
+    d1 = ctz16 rem
+    c01 = (state.0 @ d0) || (state.0 @ d1)
+    score = scoreBivaluePeers c01 bivalue cell
+
+selectBivalueBand : ([8], [8]) -> State -> BandVec -> [8] -> [32] -> ([8], [8])
+selectBivalueBand (bestCell, bestScore) state bivalue band initMask =
+    (finalCell, finalScore)
+  where
+    m0 = initMask && allBandCells
+    step (cont, mask, curCell, curScore) _ =
+        if ~cont then (False, mask, curCell, curScore)
+        else stepSelectBivalueBand (mask, curCell, curScore) state bivalue band
+    (_, _, finalCell, finalScore) = foldl step (m0 != 0, m0, bestCell, bestScore) ([0..2] : [3][8])
 
 stepSelectBranchCellBand : ([32], [8], [8]) -> BandVec -> [8] -> (Bit, [32], [8], [8])
 stepSelectBranchCellBand (mask, bestCell, bestScore) unassigned bandStart =
@@ -526,15 +575,20 @@ selectBranchCell : State -> [8]
 selectBranchCell (candidates, assigned) =
     if first == 81 then 81
     else if total == 1 then first
+    else if hasBivalue then biBest2
     else best2
   where
     bivalue = scanBivalue (candidates, assigned)
-    minMask = if vecNonZero (bivalue && allCellsMask) then bivalue else scanMinCandidates (candidates, assigned)
+    hasBivalue = vecNonZero (bivalue && allCellsMask)
+    minMask = if hasBivalue then bivalue else scanMinCandidates (candidates, assigned)
     first = findFirstCell minMask
     b0 = (minMask @ 0) && allBandCells
     b1 = (minMask @ 1) && allBandCells
     b2 = (minMask @ 2) && allBandCells
-    total = (zext (popcount32 b0) : [32]) + zext (popcount32 b1) + zext (popcount32 b2)
+    total = countBandBits minMask
+    (biBest0, biScore0) = selectBivalueBand (first, 0) (candidates, assigned) bivalue 0 b0
+    (biBest1, biScore1) = selectBivalueBand (biBest0, biScore0) (candidates, assigned) bivalue 1 b1
+    (biBest2, _) = selectBivalueBand (biBest1, biScore1) (candidates, assigned) bivalue 2 b2
     unassigned = (~assigned) && allCellsMask
     (best0, score0) = selectBranchBand (first, 0) unassigned 0 b0
     (best1, score1) = selectBranchBand (best0, score0) unassigned 27 b1

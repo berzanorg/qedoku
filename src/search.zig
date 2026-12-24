@@ -23,8 +23,8 @@ inline fn hasAnyBit(mask: BandVec) bool {
     return (words[0] | words[1]) != 0;
 }
 
-inline fn countBits(mask: BandVec) u8 {
-    const words: @Vector(2, u64) = @bitCast(mask);
+fn countBandBits(mask: BandVec) callconv(.c) u8 {
+    const words: @Vector(2, u64) = @bitCast(mask & all_cells_mask);
     return @as(u8, @popCount(words[0])) + @popCount(words[1]);
 }
 
@@ -47,7 +47,7 @@ fn stepSelectBranchCellBand(
     const cell: u8 = band_start + bit;
 
     const peers = unassigned & ~@as(BandVec, state_mod.peer_clear_masks[cell]);
-    const score = countBits(peers);
+    const score = countBandBits(peers);
     if (score > best_score.*) {
         best_score.* = score;
         best_cell.* = cell;
@@ -55,23 +55,92 @@ fn stepSelectBranchCellBand(
     return true;
 }
 
-/// Selects an unassigned cell with the fewest remaining candidates, tie-breaking by unassigned peers.
+fn bandCellCandidates(state: *const State, band: u8, bit: u8) callconv(.c) u16 {
+    if (band >= 3 or bit >= band_cell_count) return 0;
+    const band_index: usize = band;
+    const bit_mask: u32 = @as(u32, 1) << @intCast(bit);
+    var cands: u16 = 0;
+    inline for (0..side_length) |d| {
+        const present: u16 = @intFromBool((state.candidates[d][band_index] & bit_mask) != 0);
+        cands |= present << @intCast(d);
+    }
+    return cands;
+}
+
+fn scoreBivaluePeers(c01: BandVec, bivalue: BandVec, cell: u8) callconv(.c) u8 {
+    if (cell >= cell_count) return 0;
+    const peers = c01 & ~@as(BandVec, state_mod.peer_clear_masks[cell]);
+    return countBandBits(peers & bivalue) *% 3 +% countBandBits(peers);
+}
+
+fn stepSelectBivalueBand(
+    mask: *u32,
+    best_cell: *u8,
+    best_score: *u8,
+    state: *const State,
+    bivalue: BandVec,
+    band: u8,
+) callconv(.c) bool {
+    const band_mask = mask.* & all_band_cells;
+    if (band_mask == 0 or band >= 3) return false;
+
+    const bit: u5 = @intCast(@ctz(band_mask));
+    mask.* = band_mask & (band_mask - 1);
+    const cell: u8 = band * band_cell_count + bit;
+
+    const cands = bandCellCandidates(state, band, bit);
+    const rem = cands & (cands -% 1);
+    if (cands == 0 or rem == 0) return true;
+    const d0: usize = @ctz(cands);
+    const d1: usize = @ctz(rem);
+    if (d0 >= side_length or d1 >= side_length) return true;
+
+    const c01: BandVec = @as(BandVec, state.candidates[d0]) | @as(BandVec, state.candidates[d1]);
+    const score = scoreBivaluePeers(c01, bivalue, cell);
+    if (score > best_score.*) {
+        best_score.* = score;
+        best_cell.* = cell;
+    }
+    return true;
+}
+
+/// Selects an unassigned cell with the fewest remaining candidates, scoring bivalue cells by naked-single triggers.
 pub fn selectBranchCell(state: *const State) callconv(.c) u8 {
     const bivalue = kernels.scanBivalue(state);
-    const min_mask = if (hasAnyBit(bivalue & all_cells_mask))
+    const has_bivalue = hasAnyBit(bivalue & all_cells_mask);
+    const min_mask = if (has_bivalue)
         bivalue
     else
         kernels.scanMinCandidates(state);
     const first = kernels.findFirstCell(min_mask);
     if (first == cell_count) return cell_count;
 
-    if (countBits(min_mask & all_cells_mask) == 1) return first;
+    if (countBandBits(min_mask) == 1) return first;
 
-    const assigned: BandVec = state.assigned;
-    const unassigned = ~assigned & all_cells_mask;
     var best_cell: u8 = first;
     var best_score: u8 = 0;
 
+    if (has_bivalue) {
+        inline for (0..3) |band| {
+            var mask = min_mask[band] & all_band_cells;
+            if (mask != 0) {
+                for (0..3) |_| {
+                    if (!stepSelectBivalueBand(
+                        &mask,
+                        &best_cell,
+                        &best_score,
+                        state,
+                        bivalue,
+                        @intCast(band),
+                    )) break;
+                }
+            }
+        }
+        return best_cell;
+    }
+
+    const assigned: BandVec = state.assigned;
+    const unassigned = ~assigned & all_cells_mask;
     inline for (0..3) |band| {
         var mask = min_mask[band] & all_band_cells;
         if (mask != 0) {
@@ -183,6 +252,17 @@ test "selectBranchCell chooses the minimum candidate unassigned cell or cell_cou
         tied_state.candidates[d][1] &= ~@as(u32, 1 << 13);
     }
     try std.testing.expectEqual(@as(u8, 40), selectBranchCell(&tied_state));
+
+    // A bivalue cell sharing a candidate with a bivalue peer beats one without.
+    var trigger_state: State = .{
+        .candidates = @splat(@as([4]u32, all_cells_mask)),
+        .assigned = @splat(0),
+    };
+    for (2..side_length) |d| {
+        trigger_state.candidates[d][0] &= ~@as(u32, (1 << 0) | (1 << 1));
+        trigger_state.candidates[d][1] &= ~@as(u32, 1 << 13);
+    }
+    try std.testing.expectEqual(@as(u8, 0), selectBranchCell(&trigger_state));
 
     state.assigned = all_cells_mask;
     try std.testing.expectEqual(@as(u8, cell_count), selectBranchCell(&state));

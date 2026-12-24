@@ -439,6 +439,15 @@ scan_min_candidates_ov <- llvm_verify bitcode "kernels.scanMinCandidates" [] fal
 
 prove_print (w4_unint_bitwuzla []) {{ \x -> popcount32 x == foldl (+) (0 : [8]) [ zext [b] | b <- x ] }};
 
+let count_band_bits_spec = do {
+    mask <- llvm_fresh_var "mask" band_vec_t;
+    llvm_execute_func [llvm_term mask];
+    llvm_return (llvm_term {{ countBandBits mask }});
+};
+
+count_band_bits_ov <- llvm_verify bitcode "search.countBandBits" [] false
+    count_band_bits_spec (w4_unint_bitwuzla []);
+
 let step_select_branch_cell_band_spec band_start = do {
     mask <- llvm_fresh_var "mask" (llvm_int 32);
     mask_ptr <- llvm_alloc (llvm_int 32);
@@ -463,12 +472,91 @@ let step_select_branch_cell_band_spec band_start = do {
     llvm_return (llvm_term {{ [result.0] }});
 };
 
-step_select_branch_cell_band_0_ov <- llvm_verify bitcode "search.stepSelectBranchCellBand" [] false
-    (step_select_branch_cell_band_spec {{ 0 : [8] }}) (w4_unint_bitwuzla []);
-step_select_branch_cell_band_1_ov <- llvm_verify bitcode "search.stepSelectBranchCellBand" [] false
-    (step_select_branch_cell_band_spec {{ 27 : [8] }}) (w4_unint_bitwuzla []);
-step_select_branch_cell_band_2_ov <- llvm_verify bitcode "search.stepSelectBranchCellBand" [] false
-    (step_select_branch_cell_band_spec {{ 54 : [8] }}) (w4_unint_bitwuzla []);
+step_select_branch_cell_band_0_ov <- llvm_verify bitcode "search.stepSelectBranchCellBand"
+    [count_band_bits_ov] false
+    (step_select_branch_cell_band_spec {{ 0 : [8] }}) (w4_unint_bitwuzla ["countBandBits"]);
+step_select_branch_cell_band_1_ov <- llvm_verify bitcode "search.stepSelectBranchCellBand"
+    [count_band_bits_ov] false
+    (step_select_branch_cell_band_spec {{ 27 : [8] }}) (w4_unint_bitwuzla ["countBandBits"]);
+step_select_branch_cell_band_2_ov <- llvm_verify bitcode "search.stepSelectBranchCellBand"
+    [count_band_bits_ov] false
+    (step_select_branch_cell_band_spec {{ 54 : [8] }}) (w4_unint_bitwuzla ["countBandBits"]);
+
+let band_cell_candidates_spec band_val = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_readonly_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    bit <- llvm_fresh_var "bit" (llvm_int 8);
+
+    llvm_execute_func [state_ptr, llvm_term band_val, llvm_term bit];
+
+    llvm_return (llvm_term {{ bandCellCandidates (candidates, assigned) band_val bit }});
+};
+
+band_cell_candidates_0_ov <- llvm_verify bitcode "search.bandCellCandidates" [] false
+    (band_cell_candidates_spec {{ 0 : [8] }}) (w4_unint_bitwuzla []);
+band_cell_candidates_1_ov <- llvm_verify bitcode "search.bandCellCandidates" [] false
+    (band_cell_candidates_spec {{ 1 : [8] }}) (w4_unint_bitwuzla []);
+band_cell_candidates_2_ov <- llvm_verify bitcode "search.bandCellCandidates" [] false
+    (band_cell_candidates_spec {{ 2 : [8] }}) (w4_unint_bitwuzla []);
+
+let score_bivalue_peers_spec = do {
+    c01 <- llvm_fresh_var "c01" band_vec_t;
+    bivalue <- llvm_fresh_var "bivalue" band_vec_t;
+    cell <- llvm_fresh_var "cell" (llvm_int 8);
+
+    llvm_execute_func [llvm_term c01, llvm_term bivalue, llvm_term cell];
+
+    llvm_return (llvm_term {{ scoreBivaluePeers c01 bivalue cell }});
+};
+
+score_bivalue_peers_ov <- llvm_verify bitcode "search.scoreBivaluePeers"
+    [count_band_bits_ov] false
+    score_bivalue_peers_spec (w4_unint_bitwuzla ["countBandBits"]);
+
+let step_select_bivalue_band_spec band_val = do {
+    mask <- llvm_fresh_var "mask" (llvm_int 32);
+    mask_ptr <- llvm_alloc (llvm_int 32);
+    llvm_points_to mask_ptr (llvm_term mask);
+
+    best_cell <- llvm_fresh_var "best_cell" (llvm_int 8);
+    best_cell_ptr <- llvm_alloc (llvm_int 8);
+    llvm_points_to best_cell_ptr (llvm_term best_cell);
+
+    best_score <- llvm_fresh_var "best_score" (llvm_int 8);
+    best_score_ptr <- llvm_alloc (llvm_int 8);
+    llvm_points_to best_score_ptr (llvm_term best_score);
+
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_readonly_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    bivalue <- llvm_fresh_var "bivalue" band_vec_t;
+
+    llvm_execute_func [mask_ptr, best_cell_ptr, best_score_ptr, state_ptr, llvm_term bivalue, llvm_term band_val];
+
+    let result = {{ stepSelectBivalueBand (mask, best_cell, best_score) (candidates, assigned) bivalue band_val }};
+    llvm_points_to mask_ptr (llvm_term {{ result.1 }});
+    llvm_points_to best_cell_ptr (llvm_term {{ result.2 }});
+    llvm_points_to best_score_ptr (llvm_term {{ result.3 }});
+    llvm_return (llvm_term {{ [result.0] }});
+};
+
+step_select_bivalue_band_0_ov <- llvm_verify bitcode "search.stepSelectBivalueBand"
+    [band_cell_candidates_0_ov, score_bivalue_peers_ov] false
+    (step_select_bivalue_band_spec {{ 0 : [8] }})
+    (w4_unint_bitwuzla ["bandCellCandidates", "scoreBivaluePeers"]);
+step_select_bivalue_band_1_ov <- llvm_verify bitcode "search.stepSelectBivalueBand"
+    [band_cell_candidates_1_ov, score_bivalue_peers_ov] false
+    (step_select_bivalue_band_spec {{ 1 : [8] }})
+    (w4_unint_bitwuzla ["bandCellCandidates", "scoreBivaluePeers"]);
+step_select_bivalue_band_2_ov <- llvm_verify bitcode "search.stepSelectBivalueBand"
+    [band_cell_candidates_2_ov, score_bivalue_peers_ov] false
+    (step_select_bivalue_band_spec {{ 2 : [8] }})
+    (w4_unint_bitwuzla ["bandCellCandidates", "scoreBivaluePeers"]);
 
 let select_branch_cell_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
@@ -482,10 +570,12 @@ let select_branch_cell_spec = do {
 };
 
 select_branch_cell_ov <- llvm_verify bitcode "search.selectBranchCell"
-    [scan_bivalue_ov, scan_min_candidates_ov, find_first_cell_ov,
+    [scan_bivalue_ov, scan_min_candidates_ov, find_first_cell_ov, count_band_bits_ov,
+     step_select_bivalue_band_0_ov, step_select_bivalue_band_1_ov, step_select_bivalue_band_2_ov,
      step_select_branch_cell_band_0_ov, step_select_branch_cell_band_1_ov, step_select_branch_cell_band_2_ov]
     false select_branch_cell_spec
-    (w4_unint_bitwuzla ["scanBivalue", "scanMinCandidates", "findFirstCell", "stepSelectBranchCellBand"]);
+    (w4_unint_bitwuzla ["scanBivalue", "scanMinCandidates", "findFirstCell", "countBandBits",
+                        "stepSelectBivalueBand", "stepSelectBranchCellBand"]);
 
 let mask_to_digit_spec = do {
     mask <- llvm_fresh_var "mask" (llvm_int 16);
