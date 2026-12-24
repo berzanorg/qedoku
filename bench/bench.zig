@@ -36,6 +36,8 @@ const builtin_puzzles = [_][]const u8{
     "55...............................................................................",
 };
 
+const max_solvers = 6;
+
 const Solver = struct {
     name: []const u8,
     run: *const fn (puzzles: []const Puzzle, limit: u8) u64,
@@ -43,10 +45,9 @@ const Solver = struct {
 
 const BenchResult = struct {
     name: []const u8,
-    us_per_puzzle: f64,
     puzzles_per_sec: f64,
     iters: usize,
-    checksum: u64,
+    solutions: u64,
 };
 
 fn runQedoku(puzzles: []const Puzzle, limit: u8) u64 {
@@ -126,7 +127,16 @@ fn parsePuzzle(raw_line: []const u8) ?Puzzle {
     return p;
 }
 
-fn loadSuite(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]Puzzle {
+const default_suites = [_]struct { label: []const u8, rel_path: []const u8 }{
+    .{ .label = "kaggle", .rel_path = "data/puzzles0_kaggle" },
+    .{ .label = "17_clue", .rel_path = "data/puzzles2_17_clue" },
+    .{ .label = "serg", .rel_path = "data/puzzles7_serg_benchmark" },
+    .{ .label = "magictour", .rel_path = "data/puzzles3_magictour_top1465" },
+    .{ .label = "hard1905", .rel_path = "data/puzzles5_forum_hardest_1905_11+" },
+    .{ .label = "hard1106", .rel_path = "data/puzzles6_forum_hardest_1106" },
+};
+
+fn loadSuite(allocator: std.mem.Allocator, io: std.Io, path: []const u8, max_puzzles: usize) ![]Puzzle {
     const content = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
     defer allocator.free(content);
 
@@ -135,6 +145,7 @@ fn loadSuite(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]Puzz
 
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line| {
+        if (max_puzzles > 0 and list.items.len >= max_puzzles) break;
         if (parsePuzzle(line)) |p| {
             try list.append(allocator, p);
         }
@@ -184,52 +195,86 @@ fn measureSolver(
 
     return .{
         .name = solver.name,
-        .us_per_puzzle = (elapsed_s * 1_000_000.0) / total_puzzles,
         .puzzles_per_sec = total_puzzles / elapsed_s,
         .iters = iters,
-        .checksum = checksum,
+        .solutions = checksum,
     };
 }
 
-fn benchSuite(
+fn formatRate(buf: *[16]u8, rate: f64) []const u8 {
+    if (rate >= 1_000_000.0) {
+        return std.fmt.bufPrint(buf, "{d:.2}M/s", .{rate / 1_000_000.0}) catch "";
+    }
+    if (rate >= 100_000.0) {
+        return std.fmt.bufPrint(buf, "{d:.0}k/s", .{rate / 1_000.0}) catch "";
+    }
+    if (rate >= 10_000.0) {
+        return std.fmt.bufPrint(buf, "{d:.1}k/s", .{rate / 1_000.0}) catch "";
+    }
+    if (rate >= 1_000.0) {
+        return std.fmt.bufPrint(buf, "{d:.2}k/s", .{rate / 1_000.0}) catch "";
+    }
+    return std.fmt.bufPrint(buf, "{d:.0}/s", .{rate}) catch "";
+}
+
+const Suite = struct {
+    name: []const u8,
+    puzzles: []Puzzle,
+};
+
+fn writePadded(out: *std.Io.Writer, text: []const u8, width: usize) !void {
+    var pad: usize = if (width > text.len) width - text.len else 1;
+    while (pad > 0) : (pad -= 1) try out.writeByte(' ');
+    try out.writeAll(text);
+}
+
+fn runTable(
     io: std.Io,
+    allocator: std.mem.Allocator,
     out: *std.Io.Writer,
-    suite_name: []const u8,
     solvers: []const Solver,
-    puzzles: []const Puzzle,
+    suites: []const Suite,
     limit: u8,
     warmup: usize,
     fixed_iters: usize,
+    max_puzzles: usize,
 ) !void {
-    try out.print("{s} (n={d}, limit={d})\n", .{ suite_name, puzzles.len, limit });
-    try out.print("  {s:<10} {s:>10} {s:>10} {s:>8} {s:>7} {s:>6}\n", .{
-        "solver",
-        "us/puzzle",
-        "puzzles/s",
-        "speedup",
-        "iters",
-        "sum",
-    });
+    if (max_puzzles > 0) {
+        try out.print("Throughput in puzzles/s (higher is better, limit={d}, max={d})\n\n{s:<10}", .{ limit, max_puzzles, "solver" });
+    } else {
+        try out.print("Throughput in puzzles/s (higher is better, limit={d})\n\n{s:<10}", .{ limit, "solver" });
+    }
+    var total_width: usize = 10;
+    for (suites) |suite| {
+        const width = @max(suite.name.len + 2, 11);
+        try writePadded(out, suite.name, width);
+        total_width += width;
+    }
+    try out.writeByte('\n');
+    for (0..total_width) |_| try out.writeByte('-');
+    try out.writeByte('\n');
+    try out.flush();
 
-    var base_us: f64 = 0;
-    var base_sum: u64 = 0;
-    for (solvers, 0..) |solver, i| {
-        const r = measureSolver(io, solver, puzzles, limit, warmup, fixed_iters);
-        if (i == 0) {
-            base_us = r.us_per_puzzle;
-            base_sum = r.checksum;
+    const base_solutions = try allocator.alloc(u64, suites.len);
+    defer allocator.free(base_solutions);
+
+    for (solvers, 0..) |solver, si| {
+        try out.print("{s:<10}", .{solver.name});
+        var mismatched = false;
+        for (suites, 0..) |suite, j| {
+            const r = measureSolver(io, solver, suite.puzzles, limit, warmup, fixed_iters);
+            if (si == 0) {
+                base_solutions[j] = r.solutions;
+            } else if (r.solutions != base_solutions[j]) {
+                mismatched = true;
+            }
+            var rate_buf: [16]u8 = undefined;
+            const rate_str = formatRate(&rate_buf, r.puzzles_per_sec);
+            try writePadded(out, rate_str, @max(suite.name.len + 2, 11));
         }
-        const speedup = if (r.us_per_puzzle > 0) base_us / r.us_per_puzzle else 0;
-        const mismatch = if (r.checksum != base_sum) "  MISMATCH!" else "";
-        try out.print("  {s:<10} {d:>10.2} {d:>10.0} {d:>7.2}x {d:>7} {d:>6}{s}\n", .{
-            r.name,
-            r.us_per_puzzle,
-            r.puzzles_per_sec,
-            speedup,
-            r.iters,
-            r.checksum,
-            mismatch,
-        });
+        if (mismatched) try out.writeAll("  MISMATCH!");
+        try out.writeByte('\n');
+        try out.flush();
     }
 }
 
@@ -242,6 +287,8 @@ pub fn main(init: std.process.Init) !void {
     var limit: u8 = 2;
     var warmup: usize = 1;
     var fixed_iters: usize = 0;
+    var max_puzzles: usize = 2000;
+    var default_dir: ?[]const u8 = null;
     var paths: std.ArrayList([]const u8) = .empty;
     defer paths.deinit(allocator);
 
@@ -254,47 +301,64 @@ pub fn main(init: std.process.Init) !void {
             warmup = try std.fmt.parseInt(usize, arg["--warmup=".len..], 10);
         } else if (std.mem.startsWith(u8, arg, "--iters=")) {
             fixed_iters = try std.fmt.parseInt(usize, arg["--iters=".len..], 10);
+        } else if (std.mem.startsWith(u8, arg, "--max=")) {
+            max_puzzles = try std.fmt.parseInt(usize, arg["--max=".len..], 10);
+        } else if (std.mem.startsWith(u8, arg, "--default-dir=")) {
+            default_dir = arg["--default-dir=".len..];
         } else {
             try paths.append(allocator, arg);
         }
     }
 
-    var solvers_buf: [6]Solver = undefined;
+    var solvers_buf: [max_solvers]Solver = undefined;
     var solver_count: usize = 0;
     solvers_buf[solver_count] = .{ .name = "qedoku", .run = runQedoku };
     solver_count += 1;
     if (bench_options.compare) {
+        if (bench_options.compare_x86) {
+            solvers_buf[solver_count] = .{ .name = "tdoku", .run = runTdoku };
+            solver_count += 1;
+            solvers_buf[solver_count] = .{ .name = "fsss2", .run = runFsss2 };
+            solver_count += 1;
+        }
         solvers_buf[solver_count] = .{ .name = "jsolve", .run = runJsolve };
         solver_count += 1;
         solvers_buf[solver_count] = .{ .name = "fsss", .run = runFsss };
         solver_count += 1;
         solvers_buf[solver_count] = .{ .name = "kudoku", .run = runKudoku };
         solver_count += 1;
-        if (bench_options.compare_x86) {
-            solvers_buf[solver_count] = .{ .name = "fsss2", .run = runFsss2 };
-            solver_count += 1;
-            solvers_buf[solver_count] = .{ .name = "tdoku", .run = runTdoku };
-            solver_count += 1;
-        }
     }
     const solvers = solvers_buf[0..solver_count];
 
-    if (paths.items.len == 0) {
+    var suites: std.ArrayList(Suite) = .empty;
+    defer {
+        for (suites.items) |suite| allocator.free(suite.puzzles);
+        suites.deinit(allocator);
+    }
+
+    if (paths.items.len == 0 and default_dir == null) {
         const puzzles = try loadBuiltinSuite(allocator);
-        defer allocator.free(puzzles);
-        try benchSuite(init.io, stdout, "builtin", solvers, puzzles, limit, warmup, fixed_iters);
+        try suites.append(allocator, .{ .name = "builtin", .puzzles = puzzles });
+    } else if (paths.items.len == 0) {
+        for (default_suites) |suite| {
+            const full_path = try std.fs.path.join(allocator, &.{ default_dir.?, suite.rel_path });
+            defer allocator.free(full_path);
+            const puzzles = try loadSuite(allocator, init.io, full_path, max_puzzles);
+            try suites.append(allocator, .{ .name = suite.label, .puzzles = puzzles });
+        }
     } else {
-        for (paths.items, 0..) |path, i| {
-            if (i > 0) try stdout.writeByte('\n');
-            const puzzles = try loadSuite(allocator, init.io, path);
-            defer allocator.free(puzzles);
+        for (paths.items) |path| {
+            const puzzles = try loadSuite(allocator, init.io, path, max_puzzles);
             if (puzzles.len == 0) {
-                try stdout.print("{s} (no valid puzzles)\n", .{path});
+                allocator.free(puzzles);
                 continue;
             }
-            const name = std.fs.path.basename(path);
-            try benchSuite(init.io, stdout, name, solvers, puzzles, limit, warmup, fixed_iters);
+            try suites.append(allocator, .{ .name = std.fs.path.basename(path), .puzzles = puzzles });
         }
+    }
+
+    if (suites.items.len > 0) {
+        try runTable(init.io, allocator, stdout, solvers, suites.items, limit, warmup, fixed_iters, max_puzzles);
     }
 
     try stdout.flush();

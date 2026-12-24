@@ -29,6 +29,7 @@
             pkgs.hyperfine
             pkgs.lean4
             pkgs.llvm
+            pkgs.unzip
             pkgs.yices
             pkgs.z3
             pkgs.zig

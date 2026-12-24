@@ -152,8 +152,22 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
+    var bench_data_dir: ?std.Build.LazyPath = null;
     if (compare) {
         if (b.lazyDependency("tdoku", .{})) |tdoku| {
+            const extract_data_cmd = b.addSystemCommand(&.{ "unzip", "-q", "-o" });
+            extract_data_cmd.addFileArg(tdoku.path("tdoku-master/data.zip"));
+            extract_data_cmd.addArgs(&.{
+                "data/puzzles0_kaggle",
+                "data/puzzles2_17_clue",
+                "data/puzzles7_serg_benchmark",
+                "data/puzzles3_magictour_top1465",
+                "data/puzzles5_forum_hardest_1905_11+",
+                "data/puzzles6_forum_hardest_1106",
+                "-d",
+            });
+            bench_data_dir = extract_data_cmd.addOutputDirectoryArg("tdoku-data");
+
             bench_exe.root_module.link_libc = true;
             bench_exe.root_module.link_libcpp = true;
             bench_exe.root_module.addIncludePath(tdoku.path("tdoku-master/other/jsolve"));
@@ -196,6 +210,9 @@ pub fn build(b: *std.Build) void {
     const bench_step = b.step("bench", "Run or install solver benchmarks");
     if (target.query.isNative()) {
         const run_bench_cmd = b.addRunArtifact(bench_exe);
+        if (bench_data_dir) |data_dir| {
+            run_bench_cmd.addPrefixedDirectoryArg("--default-dir=", data_dir);
+        }
         run_bench_cmd.addPassthruArgs();
         bench_step.dependOn(&run_bench_cmd.step);
     } else {
