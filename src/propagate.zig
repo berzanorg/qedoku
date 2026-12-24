@@ -360,12 +360,17 @@ pub fn propagate(state: *State) callconv(.c) bool {
 
 /// Propagates forced assignments and locked candidates starting from a 9-bit dirty digit mask.
 pub fn propagateWithDirty(state: *State, initial_dirty: u16) bool {
+    const min_box: u8 = if (countBits(state.assigned) > root_box_line_max_assigned) cell_count else 0;
+    return propagateWithDirtyMin(state, initial_dirty, min_box);
+}
+
+/// Propagates from a 9-bit dirty digit mask with an explicit locked-candidate unassigned cutoff.
+pub fn propagateWithDirtyMin(state: *State, initial_dirty: u16, min_box_unassigned: u8) bool {
     var candidates: [side_length]BandVec = undefined;
     inline for (0..side_length) |d| {
         candidates[d] = state.candidates[d];
     }
-    const min_box: u8 = if (countBits(state.assigned) > root_box_line_max_assigned) cell_count else 0;
-    return propagateState(candidates, state.assigned, state, initial_dirty, min_box);
+    return propagateState(candidates, state.assigned, state, initial_dirty, min_box_unassigned);
 }
 
 /// Assigns `digit_index` at `cell` from `source` in registers and propagates, writing `destination` only on success.

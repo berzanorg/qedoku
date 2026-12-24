@@ -1053,4 +1053,160 @@ theorem extractSolution_fits (state : State)
     ext; dsimp only; omega
   rw [hdEq]; exact hd
 
+def applyNakedPair (state : State) (cell partner : Fin 81) (d0 d1 : Fin 9) : Bool × State :=
+  let clear := bandVecOr (peerClearMask cell) (peerClearMask partner)
+  let prev0 := state.candidates d0
+  let prev1 := state.candidates d1
+  let next0 := bandVecAnd prev0 clear
+  let next1 := bandVecAnd prev1 clear
+  let diff := bandVecAnd (bandVecOr (bandVecXor prev0 next0) (bandVecXor prev1 next1)) allCellsMask
+  if !vecNonZero diff then
+    (false, state)
+  else
+    let nextCands : Fin 9 → BandVec := fun d =>
+      if d == d1 then next1 else if d == d0 then next0 else state.candidates d
+    (true, { candidates := nextCands, assigned := state.assigned })
+
+theorem applyNakedPair_cand_subset (state : State) (cell partner : Fin 81) (d0 d1 : Fin 9)
+    (d : Fin 9) (c : Fin 81)
+    (h : hasCellBit ((applyNakedPair state cell partner d0 d1).2.candidates d) c = true) :
+    hasCellBit (state.candidates d) c = true := by
+  unfold applyNakedPair at h
+  by_cases hnz : (!vecNonZero (bandVecAnd (bandVecOr
+      (bandVecXor (state.candidates d0) (bandVecAnd (state.candidates d0)
+        (bandVecOr (peerClearMask cell) (peerClearMask partner))))
+      (bandVecXor (state.candidates d1) (bandVecAnd (state.candidates d1)
+        (bandVecOr (peerClearMask cell) (peerClearMask partner))))) allCellsMask)) = true
+  · simp only [hnz, ↓reduceIte] at h; exact h
+  · simp only [hnz, Bool.false_eq_true, ↓reduceIte] at h
+    by_cases h1 : (d == d1) = true
+    · simp only [h1, ↓reduceIte] at h
+      have hdeq : d = d1 := by simpa using h1
+      subst hdeq
+      unfold hasCellBit bandVecAnd at h
+      simp only [UInt32.toBitVec_and, BitVec.getLsbD_and, Bool.and_eq_true] at h
+      exact h.1
+    · simp only [h1, Bool.false_eq_true, ↓reduceIte] at h
+      by_cases h0 : (d == d0) = true
+      · simp only [h0, ↓reduceIte] at h
+        have hdeq : d = d0 := by simpa using h0
+        subst hdeq
+        unfold hasCellBit bandVecAnd at h
+        simp only [UInt32.toBitVec_and, BitVec.getLsbD_and, Bool.and_eq_true] at h
+        exact h.1
+      · simp only [h0, Bool.false_eq_true, ↓reduceIte] at h
+        exact h
+
+theorem applyNakedPair_consistent (puzzle : Grid) (state : State)
+    (cell partner : Fin 81) (d0 d1 : Fin 9)
+    (hcons : StateConsistent state) (hmatch : StateMatchesPuzzle puzzle state) :
+    StateConsistent (applyNakedPair state cell partner d0 d1).2 ∧
+    StateMatchesPuzzle puzzle (applyNakedPair state cell partner d0 d1).2 := by
+  have hass : (applyNakedPair state cell partner d0 d1).2.assigned = state.assigned := by
+    unfold applyNakedPair
+    by_cases hnz : (!vecNonZero (bandVecAnd (bandVecOr
+        (bandVecXor (state.candidates d0) (bandVecAnd (state.candidates d0)
+          (bandVecOr (peerClearMask cell) (peerClearMask partner))))
+        (bandVecXor (state.candidates d1) (bandVecAnd (state.candidates d1)
+          (bandVecOr (peerClearMask cell) (peerClearMask partner))))) allCellsMask)) = true
+    · simp only [hnz, ↓reduceIte]
+    · simp only [hnz, Bool.false_eq_true, ↓reduceIte]
+  exact ⟨stateConsistent_of_cand_subset state _ hass
+      (applyNakedPair_cand_subset state cell partner d0 d1) hcons,
+    stateMatchesPuzzle_of_cand_subset puzzle state _
+      (applyNakedPair_cand_subset state cell partner d0 d1) hmatch⟩
+
+theorem applyNakedPair_preserves (puzzle solution : Grid) (state : State)
+    (cell partner : Fin 81) (d0 d1 : Fin 9)
+    (hpeer : isPeer cell partner = true)
+    (hcell : ∀ d : Fin 9, hasCellBit (state.candidates d) cell = true → d = d0 ∨ d = d1)
+    (hpartner : ∀ d : Fin 9, hasCellBit (state.candidates d) partner = true → d = d0 ∨ d = d1)
+    (hsol : ValidSolution puzzle solution) (hfits : SolutionFitsState solution state) :
+    SolutionFitsState solution (applyNakedPair state cell partner d0 d1).2 := by
+  unfold applyNakedPair
+  by_cases hnz : (!vecNonZero (bandVecAnd (bandVecOr
+      (bandVecXor (state.candidates d0) (bandVecAnd (state.candidates d0)
+        (bandVecOr (peerClearMask cell) (peerClearMask partner))))
+      (bandVecXor (state.candidates d1) (bandVecAnd (state.candidates d1)
+        (bandVecOr (peerClearMask cell) (peerClearMask partner))))) allCellsMask)) = true
+  · simp only [hnz, ↓reduceIte]; exact hfits
+  · simp only [hnz, Bool.false_eq_true, ↓reduceIte]
+    intro other
+    obtain ⟨hdig, hbit⟩ := hfits other
+    refine ⟨hdig, ?_⟩
+    let d : Fin 9 := ⟨(solution other).toNat - 1, by omega⟩
+    have hclear : ∀ target : Fin 9, d = target → (target = d0 ∨ target = d1) →
+        hasCellBit (bandVecAnd (state.candidates target)
+          (bandVecOr (peerClearMask cell) (peerClearMask partner))) other = true := by
+      intro target hdt htar
+      have hsol_ne : solution cell ≠ solution partner :=
+        validSolution_peers_ne puzzle solution hsol cell partner hpeer
+      obtain ⟨hcdig, hcbit⟩ := hfits cell
+      obtain ⟨hpdig, hpbit⟩ := hfits partner
+      let dc : Fin 9 := ⟨(solution cell).toNat - 1, by omega⟩
+      let dp : Fin 9 := ⟨(solution partner).toNat - 1, by omega⟩
+      have hdc : dc = d0 ∨ dc = d1 := hcell dc hcbit
+      have hdp : dp = d0 ∨ dp = d1 := hpartner dp hpbit
+      have hdc_ne_dp : dc ≠ dp := by
+        intro heq
+        apply hsol_ne
+        have hv : dc.val = dp.val := congrArg Fin.val heq
+        dsimp [dc, dp] at hv
+        exact uint8_eq_of_toNat (by omega)
+      have hnot_both : ¬ (isPeer cell other = true ∧ isPeer partner other = true) := by
+        intro ⟨hpo1, hpo2⟩
+        have hne1 : solution cell ≠ solution other :=
+          validSolution_peers_ne puzzle solution hsol cell other hpo1
+        have hne2 : solution partner ≠ solution other :=
+          validSolution_peers_ne puzzle solution hsol partner other hpo2
+        have hdc_ne : dc ≠ d := by
+          intro heq; apply hne1
+          have hv : dc.val = d.val := congrArg Fin.val heq
+          dsimp [dc, d] at hv
+          exact uint8_eq_of_toNat (by omega)
+        have hdp_ne : dp ≠ d := by
+          intro heq; apply hne2
+          have hv : dp.val = d.val := congrArg Fin.val heq
+          dsimp [dp, d] at hv
+          exact uint8_eq_of_toNat (by omega)
+        rcases hdc with hdc0 | hdc1 <;> rcases hdp with hdp0 | hdp1
+        · exact hdc_ne_dp (hdc0.trans hdp0.symm)
+        · rcases htar with rfl | rfl
+          · exact hdc_ne (hdc0.trans hdt.symm)
+          · exact hdp_ne (hdp1.trans hdt.symm)
+        · rcases htar with rfl | rfl
+          · exact hdp_ne (hdp0.trans hdt.symm)
+          · exact hdc_ne (hdc1.trans hdt.symm)
+        · exact hdc_ne_dp (hdc1.trans hdp1.symm)
+      have hbit_or : hasCellBit (bandVecOr (peerClearMask cell) (peerClearMask partner)) other = true := by
+        unfold hasCellBit bandVecOr
+        simp only [UInt32.toBitVec_or, BitVec.getLsbD_or, Bool.or_eq_true]
+        change hasCellBit (peerClearMask cell) other = true ∨ hasCellBit (peerClearMask partner) other = true
+        rw [peerClearMask_hasCellBit, peerClearMask_hasCellBit]
+        cases h1 : isPeer cell other <;> cases h2 : isPeer partner other
+        · left; rfl
+        · left; rfl
+        · right; rfl
+        · exact absurd ⟨h1, h2⟩ hnot_both
+      unfold hasCellBit bandVecAnd
+      simp only [UInt32.toBitVec_and, BitVec.getLsbD_and, Bool.and_eq_true]
+      refine ⟨?_, hbit_or⟩
+      rw [← hdt]
+      exact hbit
+    change hasCellBit
+      (if d == d1 then bandVecAnd (state.candidates d1) (bandVecOr (peerClearMask cell) (peerClearMask partner))
+       else if d == d0 then bandVecAnd (state.candidates d0) (bandVecOr (peerClearMask cell) (peerClearMask partner))
+       else state.candidates d) other = true
+    by_cases h1 : (d == d1) = true
+    · simp only [h1, ↓reduceIte]
+      have hdeq : d = d1 := by simpa using h1
+      exact hclear d1 hdeq (Or.inr rfl)
+    · simp only [h1, Bool.false_eq_true, ↓reduceIte]
+      by_cases h0 : (d == d0) = true
+      · simp only [h0, ↓reduceIte]
+        have hdeq : d = d0 := by simpa using h0
+        exact hclear d0 hdeq (Or.inl rfl)
+      · simp only [h0, Bool.false_eq_true, ↓reduceIte]
+        exact hbit
+
 end Qedoku

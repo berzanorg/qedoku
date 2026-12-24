@@ -731,6 +731,27 @@ init_frame_fast_ov <- llvm_verify bitcode "search.initFrameFast"
     false init_frame_fast_spec
     (w4_unint_bitwuzla ["scanBivalue", "findFirstCell", "selectBranchCell", "cellCandidates"]);
 
+let apply_naked_pair_spec = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    state_ptr <- llvm_alloc_aligned 16 state_t;
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term candidates, llvm_term assigned]);
+
+    cell <- llvm_fresh_var "cell" (llvm_int 8);
+    partner <- llvm_fresh_var "partner" (llvm_int 8);
+    d0 <- llvm_fresh_var "d0" (llvm_int 8);
+    d1 <- llvm_fresh_var "d1" (llvm_int 8);
+
+    llvm_execute_func [state_ptr, llvm_term cell, llvm_term partner, llvm_term d0, llvm_term d1];
+
+    let result = {{ applyNakedPair (candidates, assigned) cell partner d0 d1 }};
+    llvm_points_to state_ptr (llvm_struct_value [llvm_term {{ result.1.0 }}, llvm_term {{ result.1.1 }}]);
+    llvm_return (llvm_term {{ [result.0] }});
+};
+
+apply_naked_pair_ov <- llvm_verify bitcode "search.applyNakedPair"
+    [] false apply_naked_pair_spec (w4_unint_bitwuzla []);
+
 let next_branch_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
     assigned <- llvm_fresh_var "assigned" band_vec_t;

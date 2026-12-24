@@ -12,6 +12,9 @@ const all_band_cells = kernels.all_band_cells;
 const all_cells_mask = kernels.all_cells_mask;
 const State = kernels.State;
 
+// Only check naked pairs on sparse states (at most 29 assigned cells) where pruning pays off.
+const naked_pair_max_assigned: u8 = propagate_mod.root_box_line_max_assigned;
+
 pub const Frame = extern struct {
     state: State,
     remaining: u16,
@@ -180,6 +183,79 @@ fn initFrameFast(frame: *Frame) callconv(.c) bool {
     return true;
 }
 
+// Eliminates digits `d0` and `d1` from all common peers of `cell` and `partner`, reporting progress.
+fn applyNakedPair(state: *State, cell: u8, partner: u8, d0: u8, d1: u8) callconv(.c) bool {
+    if (cell >= cell_count or partner >= cell_count or d0 >= side_length or d1 >= side_length) return false;
+    const clear: BandVec = @as(BandVec, state_mod.peer_clear_masks[cell]) |
+        @as(BandVec, state_mod.peer_clear_masks[partner]);
+    const prev0: BandVec = state.candidates[d0];
+    const prev1: BandVec = state.candidates[d1];
+    const next0 = prev0 & clear;
+    const next1 = prev1 & clear;
+    if (!hasAnyBit(((prev0 ^ next0) | (prev1 ^ next1)) & all_cells_mask)) return false;
+    state.candidates[d0] = next0;
+    state.candidates[d1] = next1;
+    return true;
+}
+
+// Initializes `frame` or eliminates a naked pair on sparse states, returning the pair's dirty digit mask.
+noinline fn initFrameOrPair(frame: *Frame) u16 {
+    const bivalue = kernels.scanBivalue(&frame.state);
+    if (!hasAnyBit(bivalue & all_cells_mask)) {
+        if (!initFrame(frame)) frame.cell = cell_count;
+        return 0;
+    }
+
+    var best_cell: u8 = cell_count;
+    var best_cands: u16 = 0;
+    var best_score: u8 = 0;
+
+    inline for (0..3) |band| {
+        var mask = bivalue[band] & all_band_cells;
+        if (mask != 0) {
+            for (0..3) |_| {
+                if (mask == 0) break;
+                const bit: u5 = @intCast(@ctz(mask));
+                mask &= mask - 1;
+                const cell: u8 = @intCast(band * band_cell_count + bit);
+                const cands = bandCellCandidates(&frame.state, @intCast(band), bit);
+                const rem = cands & (cands -% 1);
+                if (cands == 0 or rem == 0) continue;
+                const d0: usize = @ctz(cands);
+                const d1: usize = @ctz(rem);
+                if (d0 >= side_length or d1 >= side_length) continue;
+
+                const c0: BandVec = frame.state.candidates[d0];
+                const c1: BandVec = frame.state.candidates[d1];
+                const peer_clear_c: BandVec = state_mod.peer_clear_masks[cell];
+                const pm = ~peer_clear_c;
+                const same = (c0 & c1) & bivalue & pm;
+                if (hasAnyBit(same)) {
+                    const partner = kernels.findFirstCell(same);
+                    if (applyNakedPair(&frame.state, cell, partner, @intCast(d0), @intCast(d1))) {
+                        return cands;
+                    }
+                }
+
+                const score = scoreBivaluePeers(c0 | c1, bivalue, cell);
+                if (best_cell == cell_count or score > best_score) {
+                    best_score = score;
+                    best_cell = cell;
+                    best_cands = cands;
+                }
+            }
+        }
+    }
+
+    if (best_cell == cell_count) {
+        if (!initFrame(frame)) frame.cell = cell_count;
+        return 0;
+    }
+    frame.cell = best_cell;
+    frame.remaining = best_cands;
+    return 0;
+}
+
 /// Pops the lowest untried candidate from `frame`, copies its state to `child`, and assigns it.
 pub fn nextBranch(frame: *Frame, child: *State) callconv(.c) bool {
     if (frame.remaining == 0) return false;
@@ -203,15 +279,35 @@ pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
         propagate_mod.branch_box_line_min_unassigned;
     if (!propagate_mod.propagate(&stack[0].state)) return 0;
 
-    const root_has_frame = if (allCellsAssigned(&stack[0].state))
-        false
-    else if (is_dense)
-        initFrameFast(&stack[0])
-    else
-        initFrame(&stack[0]);
-    if (!root_has_frame) {
-        state_mod.extractSolution(&stack[0].state, out);
-        return 1;
+    if (is_dense) {
+        if (allCellsAssigned(&stack[0].state) or !initFrameFast(&stack[0])) {
+            state_mod.extractSolution(&stack[0].state, out);
+            return 1;
+        }
+    } else {
+        while (true) {
+            if (allCellsAssigned(&stack[0].state)) {
+                state_mod.extractSolution(&stack[0].state, out);
+                return 1;
+            }
+            if (countBandBits(stack[0].state.assigned) > naked_pair_max_assigned) {
+                if (!initFrame(&stack[0])) {
+                    state_mod.extractSolution(&stack[0].state, out);
+                    return 1;
+                }
+                break;
+            }
+            const pair_dirty = initFrameOrPair(&stack[0]);
+            if (pair_dirty != 0) {
+                if (!propagate_mod.propagateWithDirtyMin(&stack[0].state, pair_dirty, 0)) return 0;
+                continue;
+            }
+            if (stack[0].cell == cell_count) {
+                state_mod.extractSolution(&stack[0].state, out);
+                return 1;
+            }
+            break;
+        }
     }
     frame_dirty[0] = stack[0].remaining;
 
@@ -246,13 +342,37 @@ pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
             if (is_last_branch) depth -= 1;
             continue;
         }
-        const target_has_frame = if (allCellsAssigned(&target.state))
-            false
-        else if (is_dense)
-            initFrameFast(target)
-        else
-            initFrame(target);
-        if (!target_has_frame) {
+        var target_solved = false;
+        if (is_dense) {
+            if (allCellsAssigned(&target.state) or !initFrameFast(target)) target_solved = true;
+        } else {
+            var pair_ok = true;
+            while (true) {
+                if (allCellsAssigned(&target.state)) {
+                    target_solved = true;
+                    break;
+                }
+                if (countBandBits(target.state.assigned) > naked_pair_max_assigned) {
+                    if (!initFrame(target)) target_solved = true;
+                    break;
+                }
+                const pair_dirty = initFrameOrPair(target);
+                if (pair_dirty != 0) {
+                    if (!propagate_mod.propagateWithDirtyMin(&target.state, pair_dirty, branch_min_box)) {
+                        pair_ok = false;
+                        break;
+                    }
+                    continue;
+                }
+                if (target.cell == cell_count) target_solved = true;
+                break;
+            }
+            if (!pair_ok) {
+                if (is_last_branch) depth -= 1;
+                continue;
+            }
+        }
+        if (target_solved) {
             if (count == 0) state_mod.extractSolution(&target.state, out);
             count += 1;
             if (count >= limit) return count;
@@ -303,4 +423,22 @@ test "selectBranchCell chooses the minimum candidate unassigned cell or cell_cou
 
     state.assigned = all_cells_mask;
     try std.testing.expectEqual(@as(u8, cell_count), selectBranchCell(&state));
+}
+
+test "applyNakedPair eliminates common peers and rejects no-ops" {
+    var state: State = .{
+        .candidates = @splat(@as([4]u32, all_cells_mask)),
+        .assigned = @splat(0),
+    };
+    // Cells 0 and 1 share row 0 and box 0; eliminating digits 0 and 1 clears cells 2..8, 9..11, 18..20.
+    try std.testing.expect(applyNakedPair(&state, 0, 1, 0, 1));
+    try std.testing.expectEqual(@as(u32, 1), state.candidates[0][0] & 1);
+    try std.testing.expectEqual(@as(u32, 2), state.candidates[0][0] & 2);
+    try std.testing.expectEqual(@as(u32, 0), state.candidates[0][0] & (1 << 2));
+    try std.testing.expectEqual(@as(u32, 0), state.candidates[0][0] & (1 << 9));
+    try std.testing.expectEqual(@as(u32, 0), state.candidates[1][0] & (1 << 3));
+    // Re-applying makes no further change.
+    try std.testing.expect(!applyNakedPair(&state, 0, 1, 0, 1));
+    try std.testing.expect(!applyNakedPair(&state, cell_count, 1, 0, 1));
+    try std.testing.expect(!applyNakedPair(&state, 0, 1, side_length, 1));
 }
