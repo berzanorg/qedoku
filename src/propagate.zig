@@ -12,7 +12,8 @@ const State = kernels.State;
 const StepStatus = kernels.StepStatus;
 
 const all_digits_mask: u16 = 0x1FF;
-// Skip locked-candidate scans during branch search once endgame states are bivalue-dominated.
+// Skip locked-candidate scans on dense roots and endgame branch states dominated by bivalue search.
+const root_box_line_max_assigned: u8 = 29;
 const branch_box_line_min_unassigned: u8 = 44;
 
 /// Assigns one unassigned naked single, reporting progress, completion, or contradiction.
@@ -338,7 +339,8 @@ pub fn propagateWithDirty(state: *State, initial_dirty: u16) bool {
     inline for (0..side_length) |d| {
         candidates[d] = state.candidates[d];
     }
-    return propagateState(candidates, state.assigned, state, initial_dirty, 0);
+    const min_box: u8 = if (countBits(state.assigned) > root_box_line_max_assigned) cell_count else 0;
+    return propagateState(candidates, state.assigned, state, initial_dirty, min_box);
 }
 
 /// Assigns `digit_index` at `cell` from `source` in registers and propagates, writing `destination` only on success.

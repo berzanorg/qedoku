@@ -45,7 +45,7 @@ def searchFuel : Nat → State → UInt16 → UInt8 → List Grid
           pState cell (List.finRange 9)
 
 def searchState (state : State) : List Grid :=
-  searchFuel (progressMeasure state + 1) state 0x1FF 0
+  searchFuel (progressMeasure state + 1) state 0x1FF (rootBoxLineMinUnassigned state)
 
 def solve (puzzle : Grid) (limit : Nat) : Nat × Option Grid :=
   if limit == 0 then
@@ -114,7 +114,7 @@ private theorem searchFuel_eq_of_gt :
 
 theorem searchState_unfold (state : State) :
     searchState state =
-      let (ok, pState) := propagateWithDirty state 0x1FF 0
+      let (ok, pState) := propagateWithDirty state 0x1FF (rootBoxLineMinUnassigned state)
       if !ok then
         []
       else
@@ -126,7 +126,7 @@ theorem searchState_unfold (state : State) :
             pState cell (List.finRange 9) := by
   unfold searchState
   rw [searchFuel]
-  rcases hp : propagateWithDirty state 0x1FF 0 with ⟨ok, pState⟩
+  rcases hp : propagateWithDirty state 0x1FF (rootBoxLineMinUnassigned state) with ⟨ok, pState⟩
   cases ok with
   | false => rfl
   | true =>
@@ -135,7 +135,7 @@ theorem searchState_unfold (state : State) :
     · simp [h81]
     · simp only [h81, Bool.false_eq_true, ↓reduceIte]
       have hpmLe : progressMeasure pState ≤ progressMeasure state := by
-        have := propagateWithDirty_measure_le state 0x1FF 0
+        have := propagateWithDirty_measure_le state 0x1FF (rootBoxLineMinUnassigned state)
         rw [hp] at this; exact this
       have hlt81 : (selectBranchCell pState).toNat < 81 := by
         have hle := selectBranchCell_le pState
@@ -225,7 +225,7 @@ theorem searchState_sound (puzzle : Grid) (state : State)
     (hcons : StateConsistent state) (hmatch : StateMatchesPuzzle puzzle state)
     (sol : Grid) (hmem : sol ∈ searchState state) :
     ValidSolution puzzle sol ∧ SolutionFitsState sol state :=
-  searchFuel_sound puzzle (progressMeasure state + 1) state 0x1FF 0 hcons hmatch sol hmem
+  searchFuel_sound puzzle (progressMeasure state + 1) state 0x1FF (rootBoxLineMinUnassigned state) hcons hmatch sol hmem
 
 private theorem searchFuel_complete (puzzle solution : Grid) (hsol : ValidSolution puzzle solution) :
     ∀ (fuel : Nat) (state : State) (dirty : UInt16) (minBoxUnassigned : UInt8),
@@ -283,7 +283,7 @@ theorem searchState_complete (puzzle solution : Grid) (state : State)
     (hsol : ValidSolution puzzle solution) (hcons : StateConsistent state)
     (hfits : SolutionFitsState solution state) :
     solution ∈ searchState state :=
-  searchFuel_complete puzzle solution hsol (progressMeasure state + 1) state 0x1FF 0 (by omega) hcons hfits
+  searchFuel_complete puzzle solution hsol (progressMeasure state + 1) state 0x1FF (rootBoxLineMinUnassigned state) (by omega) hcons hfits
 
 private theorem assignCell_solution_eq (state : State) (cell : Fin 81) (d : Fin 9) (sol : Grid)
     (hok : (assignCell state (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).1 = true)
@@ -395,7 +395,7 @@ private theorem searchFuel_nodup (puzzle : Grid) :
 theorem searchState_nodup (puzzle : Grid) (state : State)
     (hcons : StateConsistent state) (hmatch : StateMatchesPuzzle puzzle state) :
     (searchState state).Nodup :=
-  searchFuel_nodup puzzle (progressMeasure state + 1) state 0x1FF 0 hcons hmatch
+  searchFuel_nodup puzzle (progressMeasure state + 1) state 0x1FF (rootBoxLineMinUnassigned state) hcons hmatch
 
 theorem solve_sound (puzzle : Grid) (limit : Nat) (sol : Grid)
     (h : (solve puzzle limit).2 = some sol) :

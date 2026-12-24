@@ -90,6 +90,11 @@ def drainBoxLine (prop : PropagateState) : Bool × PropagateState :=
   if prop.boxDirty == 0 then (false, prop)
   else (List.finRange 9).foldl drainBoxLineDigit (false, prop)
 
+def rootBoxLineMaxAssigned : Nat := 29
+
+def rootBoxLineMinUnassigned (state : State) : UInt8 :=
+  if 81 - unassignedCount state > rootBoxLineMaxAssigned then 81 else 0
+
 def branchBoxLineMinUnassigned : UInt8 := 44
 
 def allAssignedVec (a : BandVec) : Bool :=
