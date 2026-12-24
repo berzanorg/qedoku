@@ -245,12 +245,11 @@ const band_box_col_0_mask: BandVec = .{ box_col_0_bits, box_col_0_bits, box_col_
 const band_box_col_1_mask: BandVec = .{ box_col_1_bits, box_col_1_bits, box_col_1_bits, 0 };
 const band_box_col_2_mask: BandVec = .{ box_col_2_bits, box_col_2_bits, box_col_2_bits, 0 };
 
-// Cyclic 4-lane rotations emit ext.16b on ARM64 and vpshufd on x86_64; lane 3 must be zero.
+// 3-lane cyclic shuffles keep lane 3 zero and emit two vpshufd instructions on x86_64.
 inline fn otherBands(v: BandVec) BandVec {
-    const r1 = @shuffle(u32, v, v, [4]i32{ 1, 2, 3, 0 });
-    const r2 = @shuffle(u32, v, v, [4]i32{ 2, 3, 0, 1 });
-    const r3 = @shuffle(u32, v, v, [4]i32{ 3, 0, 1, 2 });
-    return r1 | r2 | r3;
+    const r1 = @shuffle(u32, v, v, [4]i32{ 1, 2, 0, 3 });
+    const r2 = @shuffle(u32, v, v, [4]i32{ 2, 0, 1, 3 });
+    return r1 | r2;
 }
 
 /// Reports whether any row, column, or 3x3 box has zero remaining candidates for one digit.
@@ -341,7 +340,7 @@ pub fn reduceBoxLineForDigit(candidates: BandVec) callconv(.c) BandVec {
     const box_col_point = keepSingleBit(band_one & band_box_col_0_mask) |
         keepSingleBit(band_one & band_box_col_1_mask) |
         keepSingleBit(band_one & band_box_col_2_mask);
-    const bp_other = otherBands(box_col_point) & band_row_mask;
+    const bp_other = otherBands(box_col_point);
     const col_only = band_one & ~otherBands(band_one);
 
     const col_row_clear = bp_other | otherColsInBox(col_only);
