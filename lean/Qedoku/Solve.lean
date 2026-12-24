@@ -41,7 +41,8 @@ def searchFuel : Nat → State → UInt16 → UInt8 → List Grid
       if cell == 81 then
         [extractSolution pState]
       else
-        searchBranch (fun child => searchFuel fuel child (cellCandidates pState cell) branchBoxLineMinUnassigned)
+        let childMinBox := if minBoxUnassigned == 81 then 81 else branchBoxLineMinUnassigned
+        searchBranch (fun child => searchFuel fuel child (cellCandidates pState cell) childMinBox)
           pState cell (List.finRange 9)
 
 def searchState (state : State) : List Grid :=
@@ -122,7 +123,8 @@ theorem searchState_unfold (state : State) :
         if cell == 81 then
           [extractSolution pState]
         else
-          searchBranch (fun child => searchFuel (progressMeasure child + 1) child (cellCandidates pState cell) branchBoxLineMinUnassigned)
+          let childMinBox := if rootBoxLineMinUnassigned state == 81 then 81 else branchBoxLineMinUnassigned
+          searchBranch (fun child => searchFuel (progressMeasure child + 1) child (cellCandidates pState cell) childMinBox)
             pState cell (List.finRange 9) := by
   unfold searchState
   rw [searchFuel]
@@ -344,8 +346,9 @@ private theorem searchFuel_nodup (puzzle : Grid) :
         let cellFin : Fin 81 := ⟨(selectBranchCell pState).toNat, hlt81⟩
         have hcellByte : UInt8.ofNat cellFin.val = selectBranchCell pState := by
           apply uint8_eq_of_toNat; rw [UInt8.toNat_ofNat']; dsimp [cellFin]; omega
+        let childMinBox := if minBoxUnassigned == 81 then 81 else branchBoxLineMinUnassigned
         suffices hbranch : ∀ (ds : List (Fin 9)), ds.Nodup →
-            (searchBranch (fun child => searchFuel fuel child (cellCandidates pState (selectBranchCell pState)) branchBoxLineMinUnassigned)
+            (searchBranch (fun child => searchFuel fuel child (cellCandidates pState (selectBranchCell pState)) childMinBox)
               pState (selectBranchCell pState) ds).Nodup by
           exact hbranch (List.finRange 9) (List.nodup_finRange 9)
         intro ds hnd

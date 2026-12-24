@@ -95,7 +95,7 @@ def rootBoxLineMaxAssigned : Nat := 29
 def rootBoxLineMinUnassigned (state : State) : UInt8 :=
   if 81 - unassignedCount state > rootBoxLineMaxAssigned then 81 else 0
 
-def branchBoxLineMinUnassigned : UInt8 := 44
+def branchBoxLineMinUnassigned : UInt8 := 32
 
 def allAssignedVec (a : BandVec) : Bool :=
   ((a ⟨0, by omega⟩ &&& a ⟨1, by omega⟩ &&& a ⟨2, by omega⟩ &&& allBandCells) == allBandCells)

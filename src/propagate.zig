@@ -13,8 +13,8 @@ const StepStatus = kernels.StepStatus;
 
 const all_digits_mask: u16 = 0x1FF;
 // Skip locked-candidate scans on dense roots and endgame branch states dominated by bivalue search.
-const root_box_line_max_assigned: u8 = 29;
-const branch_box_line_min_unassigned: u8 = 44;
+pub const root_box_line_max_assigned: u8 = 29;
+pub const branch_box_line_min_unassigned: u8 = 32;
 
 /// Assigns one unassigned naked single, reporting progress, completion, or contradiction.
 pub fn stepNakedSingle(state: *State) callconv(.c) StepStatus {
@@ -375,6 +375,7 @@ pub fn propagateAfterAssign(
     cell: usize,
     digit_index: usize,
     initial_dirty: u16,
+    min_box_unassigned: u8,
 ) bool {
     const cell_vec: BandVec = state_mod.cell_masks[cell];
     const peer_clear_vec: BandVec = state_mod.peer_clear_masks[cell];
@@ -391,7 +392,7 @@ pub fn propagateAfterAssign(
         }
     }
     const assigned: BandVec = @as(BandVec, source.assigned) | cell_vec;
-    return propagateState(candidates, assigned, destination, initial_dirty, branch_box_line_min_unassigned);
+    return propagateState(candidates, assigned, destination, initial_dirty, min_box_unassigned);
 }
 
 test "propagateNakedSingles solves forced cells and detects contradictions" {
@@ -484,15 +485,15 @@ test "propagateAfterAssign propagates into destination and leaves it unchanged o
         .assigned = @splat(0xBEEF),
     };
     var destination = sentinel;
-    try std.testing.expect(!propagateAfterAssign(&source, &destination, 0, wrong_digit_index, all_digits_mask));
+    try std.testing.expect(!propagateAfterAssign(&source, &destination, 0, wrong_digit_index, all_digits_mask, branch_box_line_min_unassigned));
     try std.testing.expectEqual(sentinel, destination);
 
     const right_digit_index: usize = kernels.test_valid_solution[0] - 1;
-    try std.testing.expect(propagateAfterAssign(&source, &destination, 0, right_digit_index, all_digits_mask));
+    try std.testing.expect(propagateAfterAssign(&source, &destination, 0, right_digit_index, all_digits_mask, branch_box_line_min_unassigned));
     try std.testing.expectEqual(@as([4]u32, all_cells_mask), destination.assigned);
     try std.testing.expectEqual(@as(u16, 1 << (kernels.test_valid_solution[1] - 1)), kernels.cellCandidates(&destination, 1));
 
     // In-place propagation when source and destination alias.
-    try std.testing.expect(propagateAfterAssign(&source, &source, 0, right_digit_index, all_digits_mask));
+    try std.testing.expect(propagateAfterAssign(&source, &source, 0, right_digit_index, all_digits_mask, branch_box_line_min_unassigned));
     try std.testing.expectEqual(destination, source);
 }

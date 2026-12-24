@@ -183,6 +183,10 @@ pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
     var stack: [cell_count + 1]Frame = undefined;
     var frame_dirty: [cell_count + 1]u16 = undefined;
     if (!state_mod.initState(puzzle, &stack[0].state)) return 0;
+    const branch_min_box: u8 = if (countBandBits(stack[0].state.assigned) > propagate_mod.root_box_line_max_assigned)
+        cell_count
+    else
+        propagate_mod.branch_box_line_min_unassigned;
     if (!propagate_mod.propagate(&stack[0].state)) return 0;
 
     if (allCellsAssigned(&stack[0].state) or !initFrame(&stack[0])) {
@@ -211,7 +215,14 @@ pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
         const is_last_branch = next_remaining == 0;
         const target_index = if (is_last_branch) depth - 1 else depth;
         const target = &stack[target_index];
-        if (!propagate_mod.propagateAfterAssign(&parent.state, &target.state, cell, digit_index, dirty)) {
+        if (!propagate_mod.propagateAfterAssign(
+            &parent.state,
+            &target.state,
+            cell,
+            digit_index,
+            dirty,
+            branch_min_box,
+        )) {
             if (is_last_branch) depth -= 1;
             continue;
         }
