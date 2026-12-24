@@ -706,6 +706,31 @@ init_frame_ov <- llvm_verify bitcode "search.initFrame"
     false init_frame_spec
     (w4_unint_bitwuzla ["selectBranchCell", "cellCandidates"]);
 
+let init_frame_fast_spec = do {
+    candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
+    assigned <- llvm_fresh_var "assigned" band_vec_t;
+    remaining <- llvm_fresh_var "remaining" (llvm_int 16);
+    cell <- llvm_fresh_var "cell" (llvm_int 8);
+    pad <- llvm_fresh_var "pad" (llvm_array 13 (llvm_int 8));
+    frame_ptr <- llvm_alloc_aligned 16 frame_t;
+    llvm_points_to frame_ptr (llvm_struct_value
+        [llvm_struct_value [llvm_term candidates, llvm_term assigned],
+         llvm_term remaining, llvm_term cell, llvm_term pad]);
+
+    llvm_execute_func [frame_ptr];
+
+    let result = {{ initFrameFast ((candidates, assigned), remaining, cell) }};
+    llvm_points_to frame_ptr (llvm_struct_value
+        [llvm_struct_value [llvm_term {{ result.1.0.0 }}, llvm_term {{ result.1.0.1 }}],
+         llvm_term {{ result.1.1 }}, llvm_term {{ result.1.2 }}, llvm_term pad]);
+    llvm_return (llvm_term {{ [result.0] }});
+};
+
+init_frame_fast_ov <- llvm_verify bitcode "search.initFrameFast"
+    [scan_bivalue_ov, find_first_cell_ov, select_branch_cell_ov, cell_candidates_ov]
+    false init_frame_fast_spec
+    (w4_unint_bitwuzla ["scanBivalue", "findFirstCell", "selectBranchCell", "cellCandidates"]);
+
 let next_branch_spec = do {
     candidates <- llvm_fresh_var "candidates" (llvm_array 9 band_vec_t);
     assigned <- llvm_fresh_var "assigned" band_vec_t;

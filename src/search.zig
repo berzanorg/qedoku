@@ -167,6 +167,19 @@ pub fn initFrame(frame: *Frame) callconv(.c) bool {
     return true;
 }
 
+// Fast frame initialization for dense puzzles skips peer scoring when a bivalue cell exists.
+fn initFrameFast(frame: *Frame) callconv(.c) bool {
+    const bivalue = kernels.scanBivalue(&frame.state);
+    const cell = if (hasAnyBit(bivalue & all_cells_mask))
+        kernels.findFirstCell(bivalue)
+    else
+        selectBranchCell(&frame.state);
+    if (cell == cell_count) return false;
+    frame.cell = cell;
+    frame.remaining = kernels.cellCandidates(&frame.state, cell);
+    return true;
+}
+
 /// Pops the lowest untried candidate from `frame`, copies its state to `child`, and assigns it.
 pub fn nextBranch(frame: *Frame, child: *State) callconv(.c) bool {
     if (frame.remaining == 0) return false;
@@ -183,13 +196,20 @@ pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
     var stack: [cell_count + 1]Frame = undefined;
     var frame_dirty: [cell_count + 1]u16 = undefined;
     if (!state_mod.initState(puzzle, &stack[0].state)) return 0;
-    const branch_min_box: u8 = if (countBandBits(stack[0].state.assigned) > propagate_mod.root_box_line_max_assigned)
+    const is_dense = countBandBits(stack[0].state.assigned) > propagate_mod.root_box_line_max_assigned;
+    const branch_min_box: u8 = if (is_dense)
         cell_count
     else
         propagate_mod.branch_box_line_min_unassigned;
     if (!propagate_mod.propagate(&stack[0].state)) return 0;
 
-    if (allCellsAssigned(&stack[0].state) or !initFrame(&stack[0])) {
+    const root_has_frame = if (allCellsAssigned(&stack[0].state))
+        false
+    else if (is_dense)
+        initFrameFast(&stack[0])
+    else
+        initFrame(&stack[0]);
+    if (!root_has_frame) {
         state_mod.extractSolution(&stack[0].state, out);
         return 1;
     }
@@ -226,7 +246,13 @@ pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
             if (is_last_branch) depth -= 1;
             continue;
         }
-        if (allCellsAssigned(&target.state) or !initFrame(target)) {
+        const target_has_frame = if (allCellsAssigned(&target.state))
+            false
+        else if (is_dense)
+            initFrameFast(target)
+        else
+            initFrame(target);
+        if (!target_has_frame) {
             if (count == 0) state_mod.extractSolution(&target.state, out);
             count += 1;
             if (count >= limit) return count;

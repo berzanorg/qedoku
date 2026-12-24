@@ -583,4 +583,77 @@ theorem selectBranchCell_eq_81_iff_allAssigned (state : State) :
       have ht := hall ⟨(selectBranchCell state).toNat, hlt⟩
       rw [ht] at hf; cases hf
 
+def selectBranchCellFor (minBoxUnassigned : UInt8) (state : State) : UInt8 :=
+  if minBoxUnassigned == 81 then
+    let bivalue := scanBivalue state
+    if vecNonZero bivalue then findFirstCell bivalue else selectBranchCell state
+  else
+    selectBranchCell state
+
+theorem selectBranchCellFor_le (minBoxUnassigned : UInt8) (state : State) :
+    (selectBranchCellFor minBoxUnassigned state).toNat ≤ 81 := by
+  unfold selectBranchCellFor
+  by_cases hm : (minBoxUnassigned == 81) = true
+  · simp only [hm, ↓reduceIte]
+    by_cases hb : vecNonZero (scanBivalue state) = true
+    · simp only [hb, ↓reduceIte]; exact findFirstCell_le (scanBivalue state)
+    · simp only [hb, Bool.false_eq_true, ↓reduceIte]; exact selectBranchCell_le state
+  · simp only [hm, Bool.false_eq_true, ↓reduceIte]; exact selectBranchCell_le state
+
+theorem selectBranchCellFor_unassigned (minBoxUnassigned : UInt8) (state : State)
+    (h : (selectBranchCellFor minBoxUnassigned state).toNat < 81) :
+    hasCellBit state.assigned ⟨(selectBranchCellFor minBoxUnassigned state).toNat, h⟩ = false := by
+  unfold selectBranchCellFor at h ⊢
+  by_cases hm : (minBoxUnassigned == 81) = true
+  · simp only [hm, ↓reduceIte] at h ⊢
+    by_cases hb : vecNonZero (scanBivalue state) = true
+    · simp only [hb, ↓reduceIte] at h ⊢
+      exact scanBivalue_unassigned state _ (findFirstCell_spec (scanBivalue state) h)
+    · simp only [hb, Bool.false_eq_true, ↓reduceIte] at h ⊢
+      exact selectBranchCell_unassigned state h
+  · simp only [hm, Bool.false_eq_true, ↓reduceIte] at h ⊢
+    exact selectBranchCell_unassigned state h
+
+theorem selectBranchCellFor_eq_81_iff_allAssigned (minBoxUnassigned : UInt8) (state : State) :
+    selectBranchCellFor minBoxUnassigned state = 81 ↔ AllAssigned state := by
+  constructor
+  · intro h81
+    unfold selectBranchCellFor at h81
+    by_cases hm : (minBoxUnassigned == 81) = true
+    · simp only [hm, ↓reduceIte] at h81
+      by_cases hb : vecNonZero (scanBivalue state) = true
+      · simp only [hb, ↓reduceIte] at h81
+        exfalso
+        have hbv : vecNonZero (bandVecAnd
+            (bandVecAnd (bandVecAnd (candidateCounts state.candidates).2.1
+              (bandVecNot (candidateCounts state.candidates).2.2)) (bandVecNot state.assigned))
+            allCellsMask) = true := hb
+        obtain ⟨c, hc'⟩ := exists_cell_of_vecNonZero_and_allCellsMask _ hbv
+        have hcb : hasCellBit (scanBivalue state) c = true := by
+          unfold scanBivalue hasCellBit bandVecAnd allCellsMask
+          have hlt3 : (cellBand c).val < 3 := by dsimp [cellBand]; omega
+          have hlt27 : cellBitPos c < 27 := by unfold cellBitPos; omega
+          simp only [UInt32.toBitVec_and, BitVec.getLsbD_and, hlt3, ↓reduceIte,
+            allBandCells_getLsbD ⟨cellBitPos c, hlt27⟩, Bool.and_true]
+          unfold hasCellBit bandVecAnd at hc'
+          simpa [UInt32.toBitVec_and, BitVec.getLsbD_and] using hc'
+        have hlt := findFirstCell_lt_81_of_hasCellBit (scanBivalue state) c hcb
+        have h81n : (81 : UInt8).toNat = 81 := by decide
+        rw [h81] at hlt; omega
+      · simp only [hb, Bool.false_eq_true, ↓reduceIte] at h81
+        exact (selectBranchCell_eq_81_iff_allAssigned state).mp h81
+    · simp only [hm, Bool.false_eq_true, ↓reduceIte] at h81
+      exact (selectBranchCell_eq_81_iff_allAssigned state).mp h81
+  · intro hall
+    by_cases h81 : selectBranchCellFor minBoxUnassigned state = 81
+    · exact h81
+    · exfalso
+      have hle := selectBranchCellFor_le minBoxUnassigned state
+      have hne : (selectBranchCellFor minBoxUnassigned state).toNat ≠ 81 := by
+        intro heq; apply h81; exact uint8_eq_of_toNat heq
+      have hlt : (selectBranchCellFor minBoxUnassigned state).toNat < 81 := by omega
+      have hf := selectBranchCellFor_unassigned minBoxUnassigned state hlt
+      have ht := hall ⟨(selectBranchCellFor minBoxUnassigned state).toNat, hlt⟩
+      rw [ht] at hf; cases hf
+
 end Qedoku

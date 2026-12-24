@@ -37,7 +37,7 @@ def searchFuel : Nat → State → UInt16 → UInt8 → List Grid
     if !ok then
       []
     else
-      let cell := selectBranchCell pState
+      let cell := selectBranchCellFor minBoxUnassigned pState
       if cell == 81 then
         [extractSolution pState]
       else
@@ -91,22 +91,22 @@ private theorem searchFuel_eq_of_gt :
     | false => rfl
     | true =>
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      by_cases h81 : (selectBranchCell pState == 81) = true
+      by_cases h81 : (selectBranchCellFor minBoxUnassigned pState == 81) = true
       · simp [h81]
       · simp only [h81, Bool.false_eq_true, ↓reduceIte]
         have hpmLe : progressMeasure pState ≤ progressMeasure state := by
           have := propagateWithDirty_measure_le state dirty minBoxUnassigned
           rw [hp] at this; exact this
-        have hlt81 : (selectBranchCell pState).toNat < 81 := by
-          have hle := selectBranchCell_le pState
-          have hne : (selectBranchCell pState).toNat ≠ 81 := by
+        have hlt81 : (selectBranchCellFor minBoxUnassigned pState).toNat < 81 := by
+          have hle := selectBranchCellFor_le minBoxUnassigned pState
+          have hne : (selectBranchCellFor minBoxUnassigned pState).toNat ≠ 81 := by
             intro heq; apply h81; simp only [beq_iff_eq]; exact uint8_eq_of_toNat heq
           omega
-        let cellFin : Fin 81 := ⟨(selectBranchCell pState).toNat, hlt81⟩
-        have hcellByte : UInt8.ofNat cellFin.val = selectBranchCell pState := by
+        let cellFin : Fin 81 := ⟨(selectBranchCellFor minBoxUnassigned pState).toNat, hlt81⟩
+        have hcellByte : UInt8.ofNat cellFin.val = selectBranchCellFor minBoxUnassigned pState := by
           apply uint8_eq_of_toNat; rw [UInt8.toNat_ofNat']; dsimp [cellFin]; omega
         have hunass : hasCellBit pState.assigned cellFin = false :=
-          selectBranchCell_unassigned pState hlt81
+          selectBranchCellFor_unassigned minBoxUnassigned pState hlt81
         apply searchBranch_congr
         intro d _ hok
         rw [← hcellByte] at hok ⊢
@@ -119,7 +119,7 @@ theorem searchState_unfold (state : State) :
       if !ok then
         []
       else
-        let cell := selectBranchCell pState
+        let cell := selectBranchCellFor (rootBoxLineMinUnassigned state) pState
         if cell == 81 then
           [extractSolution pState]
         else
@@ -133,22 +133,22 @@ theorem searchState_unfold (state : State) :
   | false => rfl
   | true =>
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    by_cases h81 : (selectBranchCell pState == 81) = true
+    by_cases h81 : (selectBranchCellFor (rootBoxLineMinUnassigned state) pState == 81) = true
     · simp [h81]
     · simp only [h81, Bool.false_eq_true, ↓reduceIte]
       have hpmLe : progressMeasure pState ≤ progressMeasure state := by
         have := propagateWithDirty_measure_le state 0x1FF (rootBoxLineMinUnassigned state)
         rw [hp] at this; exact this
-      have hlt81 : (selectBranchCell pState).toNat < 81 := by
-        have hle := selectBranchCell_le pState
-        have hne : (selectBranchCell pState).toNat ≠ 81 := by
+      have hlt81 : (selectBranchCellFor (rootBoxLineMinUnassigned state) pState).toNat < 81 := by
+        have hle := selectBranchCellFor_le (rootBoxLineMinUnassigned state) pState
+        have hne : (selectBranchCellFor (rootBoxLineMinUnassigned state) pState).toNat ≠ 81 := by
           intro heq; apply h81; simp only [beq_iff_eq]; exact uint8_eq_of_toNat heq
         omega
-      let cellFin : Fin 81 := ⟨(selectBranchCell pState).toNat, hlt81⟩
-      have hcellByte : UInt8.ofNat cellFin.val = selectBranchCell pState := by
+      let cellFin : Fin 81 := ⟨(selectBranchCellFor (rootBoxLineMinUnassigned state) pState).toNat, hlt81⟩
+      have hcellByte : UInt8.ofNat cellFin.val = selectBranchCellFor (rootBoxLineMinUnassigned state) pState := by
         apply uint8_eq_of_toNat; rw [UInt8.toNat_ofNat']; dsimp [cellFin]; omega
       have hunass : hasCellBit pState.assigned cellFin = false :=
-        selectBranchCell_unassigned pState hlt81
+        selectBranchCellFor_unassigned (rootBoxLineMinUnassigned state) pState hlt81
       apply searchBranch_congr
       intro d _ hok
       rw [← hcellByte] at hok ⊢
@@ -202,11 +202,11 @@ private theorem searchFuel_sound (puzzle : Grid) :
       have hpSub : ∀ (d : Fin 9) (c : Fin 81),
           hasCellBit (pState.candidates d) c = true → hasCellBit (state.candidates d) c = true := by
         intro d c hc; have := propagateWithDirty_cand_subset state dirty minBoxUnassigned d c; rw [hp] at this; exact this hc
-      by_cases h81 : (selectBranchCell pState == 81) = true
+      by_cases h81 : (selectBranchCellFor minBoxUnassigned pState == 81) = true
       · simp only [h81, ↓reduceIte, List.mem_singleton] at hmem
         subst hmem
-        have hEq81 : selectBranchCell pState = 81 := by simpa using h81
-        have hall : AllAssigned pState := (selectBranchCell_eq_81_iff_allAssigned pState).mp hEq81
+        have hEq81 : selectBranchCellFor minBoxUnassigned pState = 81 := by simpa using h81
+        have hall : AllAssigned pState := (selectBranchCellFor_eq_81_iff_allAssigned minBoxUnassigned pState).mp hEq81
         have hno : hasContradiction pState = false := by
           have := propagateWithDirty_no_contradiction state dirty minBoxUnassigned (by rw [hp]); rw [hp] at this; exact this
         refine ⟨extractSolution_valid puzzle pState hpCons.1 hpCons.2 hall hno, ?_⟩
@@ -215,13 +215,13 @@ private theorem searchFuel_sound (puzzle : Grid) :
       · simp only [h81, Bool.false_eq_true, ↓reduceIte] at hmem
         rw [searchBranch_mem_iff] at hmem
         obtain ⟨d, _, _, hchildMem⟩ := hmem
-        have hcCons := assignCell_consistent pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1)) hpCons.1
-        have hcMatch := assignCell_matchesPuzzle puzzle pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1)) hpCons.2
+        have hcCons := assignCell_consistent pState (selectBranchCellFor minBoxUnassigned pState) (UInt8.ofNat (d.val + 1)) hpCons.1
+        have hcMatch := assignCell_matchesPuzzle puzzle pState (selectBranchCellFor minBoxUnassigned pState) (UInt8.ofNat (d.val + 1)) hpCons.2
         have ⟨hvalid, hfitsChild⟩ := searchFuel_sound puzzle fuel _ _ _ hcCons hcMatch sol hchildMem
         refine ⟨hvalid, ?_⟩
         exact solutionFitsState_of_cand_subset sol state pState hpSub
           (solutionFitsState_of_cand_subset sol pState _
-            (assignCell_cand_subset pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1))) hfitsChild)
+            (assignCell_cand_subset pState (selectBranchCellFor minBoxUnassigned pState) (UInt8.ofNat (d.val + 1))) hfitsChild)
 
 theorem searchState_sound (puzzle : Grid) (state : State)
     (hcons : StateConsistent state) (hmatch : StateMatchesPuzzle puzzle state)
@@ -248,23 +248,23 @@ private theorem searchFuel_complete (puzzle solution : Grid) (hsol : ValidSoluti
     have hpCons : StateConsistent pState := by
       have hc := (propagateWithDirty_consistent (fun _ => 0) state dirty minBoxUnassigned hcons (fun _ h => absurd rfl h)).1
       rw [hpeq] at hc; exact hc
-    by_cases h81 : (selectBranchCell pState == 81) = true
+    by_cases h81 : (selectBranchCellFor minBoxUnassigned pState == 81) = true
     · simp only [h81, ↓reduceIte, List.mem_singleton]
-      have hEq81 : selectBranchCell pState = 81 := by simpa using h81
-      have hall : AllAssigned pState := (selectBranchCell_eq_81_iff_allAssigned pState).mp hEq81
+      have hEq81 : selectBranchCellFor minBoxUnassigned pState = 81 := by simpa using h81
+      have hall : AllAssigned pState := (selectBranchCellFor_eq_81_iff_allAssigned minBoxUnassigned pState).mp hEq81
       exact (extractSolution_eq_of_fits solution pState hpCons hall hp.2).symm
     · simp only [h81, Bool.false_eq_true, ↓reduceIte]
       rw [searchBranch_mem_iff]
-      have hlt81 : (selectBranchCell pState).toNat < 81 := by
-        have hle := selectBranchCell_le pState
-        have hne : (selectBranchCell pState).toNat ≠ 81 := by
+      have hlt81 : (selectBranchCellFor minBoxUnassigned pState).toNat < 81 := by
+        have hle := selectBranchCellFor_le minBoxUnassigned pState
+        have hne : (selectBranchCellFor minBoxUnassigned pState).toNat ≠ 81 := by
           intro heq; apply h81; simp only [beq_iff_eq]; exact uint8_eq_of_toNat heq
         omega
-      let cellFin : Fin 81 := ⟨(selectBranchCell pState).toNat, hlt81⟩
-      have hcellByte : UInt8.ofNat cellFin.val = selectBranchCell pState := by
+      let cellFin : Fin 81 := ⟨(selectBranchCellFor minBoxUnassigned pState).toNat, hlt81⟩
+      have hcellByte : UInt8.ofNat cellFin.val = selectBranchCellFor minBoxUnassigned pState := by
         apply uint8_eq_of_toNat; rw [UInt8.toNat_ofNat']; dsimp [cellFin]; omega
       have hunass : hasCellBit pState.assigned cellFin = false :=
-        selectBranchCell_unassigned pState hlt81
+        selectBranchCellFor_unassigned minBoxUnassigned pState hlt81
       obtain ⟨hdig, _⟩ := hp.2 cellFin
       let d : Fin 9 := ⟨(solution cellFin).toNat - 1, by omega⟩
       have hdEq : UInt8.ofNat (d.val + 1) = solution cellFin := by
@@ -273,7 +273,7 @@ private theorem searchFuel_complete (puzzle solution : Grid) (hsol : ValidSoluti
       rw [hcellByte, ← hdEq] at ha
       have hpmLe : progressMeasure pState ≤ progressMeasure state := by
         have := propagateWithDirty_measure_le state dirty minBoxUnassigned; rw [hpeq] at this; exact this
-      have hpmLt : progressMeasure (assignCell pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1))).2 <
+      have hpmLt : progressMeasure (assignCell pState (selectBranchCellFor minBoxUnassigned pState) (UInt8.ofNat (d.val + 1))).2 <
           progressMeasure pState := by
         rw [← hcellByte]
         exact assignCell_measure_lt pState cellFin (UInt8.ofNat (d.val + 1)) hunass (by rw [hcellByte]; exact ha.1)
@@ -335,21 +335,21 @@ private theorem searchFuel_nodup (puzzle : Grid) :
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
       have hpCons := propagateWithDirty_consistent puzzle state dirty minBoxUnassigned hcons hmatch
       rw [hp] at hpCons
-      by_cases h81 : (selectBranchCell pState == 81) = true
+      by_cases h81 : (selectBranchCellFor minBoxUnassigned pState == 81) = true
       · simp [h81]
       · simp only [h81, Bool.false_eq_true, ↓reduceIte]
-        have hlt81 : (selectBranchCell pState).toNat < 81 := by
-          have hle := selectBranchCell_le pState
-          have hne : (selectBranchCell pState).toNat ≠ 81 := by
+        have hlt81 : (selectBranchCellFor minBoxUnassigned pState).toNat < 81 := by
+          have hle := selectBranchCellFor_le minBoxUnassigned pState
+          have hne : (selectBranchCellFor minBoxUnassigned pState).toNat ≠ 81 := by
             intro heq; apply h81; simp only [beq_iff_eq]; exact uint8_eq_of_toNat heq
           omega
-        let cellFin : Fin 81 := ⟨(selectBranchCell pState).toNat, hlt81⟩
-        have hcellByte : UInt8.ofNat cellFin.val = selectBranchCell pState := by
+        let cellFin : Fin 81 := ⟨(selectBranchCellFor minBoxUnassigned pState).toNat, hlt81⟩
+        have hcellByte : UInt8.ofNat cellFin.val = selectBranchCellFor minBoxUnassigned pState := by
           apply uint8_eq_of_toNat; rw [UInt8.toNat_ofNat']; dsimp [cellFin]; omega
         let childMinBox := if minBoxUnassigned == 81 then 81 else branchBoxLineMinUnassigned
         suffices hbranch : ∀ (ds : List (Fin 9)), ds.Nodup →
-            (searchBranch (fun child => searchFuel fuel child (cellCandidates pState (selectBranchCell pState)) childMinBox)
-              pState (selectBranchCell pState) ds).Nodup by
+            (searchBranch (fun child => searchFuel fuel child (cellCandidates pState (selectBranchCellFor minBoxUnassigned pState)) childMinBox)
+              pState (selectBranchCellFor minBoxUnassigned pState) ds).Nodup by
           exact hbranch (List.finRange 9) (List.nodup_finRange 9)
         intro ds hnd
         induction ds with
@@ -357,17 +357,17 @@ private theorem searchFuel_nodup (puzzle : Grid) :
         | cons d rest ih =>
           have ⟨hdNotMem, hndRest⟩ := List.nodup_cons.mp hnd
           unfold searchBranch
-          rcases ha : assignCell pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1)) with ⟨aok, child⟩
+          rcases ha : assignCell pState (selectBranchCellFor minBoxUnassigned pState) (UInt8.ofNat (d.val + 1)) with ⟨aok, child⟩
           cases aok with
           | false => simp [ih hndRest]
           | true =>
             simp only [↓reduceIte]
             rw [List.nodup_append]
             have hcCons : StateConsistent child := by
-              have h := assignCell_consistent pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1)) hpCons.1
+              have h := assignCell_consistent pState (selectBranchCellFor minBoxUnassigned pState) (UInt8.ofNat (d.val + 1)) hpCons.1
               rw [ha] at h; exact h
             have hcMatch : StateMatchesPuzzle puzzle child := by
-              have h := assignCell_matchesPuzzle puzzle pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1)) hpCons.2
+              have h := assignCell_matchesPuzzle puzzle pState (selectBranchCellFor minBoxUnassigned pState) (UInt8.ofNat (d.val + 1)) hpCons.2
               rw [ha] at h; exact h
             refine ⟨searchFuel_nodup puzzle fuel child _ _ hcCons hcMatch, ih hndRest, ?_⟩
             intro sol1 h1 sol2 h2 heq
@@ -375,8 +375,8 @@ private theorem searchFuel_nodup (puzzle : Grid) :
             rw [searchBranch_mem_iff] at h2
             obtain ⟨d2, hd2Mem, ha2Ok, h2Mem⟩ := h2
             have hfits1 := (searchFuel_sound puzzle fuel child _ _ hcCons hcMatch sol1 h1).2
-            have hc2Cons := assignCell_consistent pState (selectBranchCell pState) (UInt8.ofNat (d2.val + 1)) hpCons.1
-            have hc2Match := assignCell_matchesPuzzle puzzle pState (selectBranchCell pState) (UInt8.ofNat (d2.val + 1)) hpCons.2
+            have hc2Cons := assignCell_consistent pState (selectBranchCellFor minBoxUnassigned pState) (UInt8.ofNat (d2.val + 1)) hpCons.1
+            have hc2Match := assignCell_matchesPuzzle puzzle pState (selectBranchCellFor minBoxUnassigned pState) (UInt8.ofNat (d2.val + 1)) hpCons.2
             have hfits2 := (searchFuel_sound puzzle fuel _ _ _ hc2Cons hc2Match sol1 h2Mem).2
             have hval1 : sol1 cellFin = UInt8.ofNat (d.val + 1) := by
               apply assignCell_solution_eq pState cellFin d sol1

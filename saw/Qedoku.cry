@@ -626,6 +626,20 @@ initFrame (state, remaining, cell) =
   where
     nextCell = selectBranchCell state
 
+initFrameFast : Frame -> (Bit, Frame)
+initFrameFast (state, remaining, cell) =
+    if nextCell == 81 then
+        (False, (state, remaining, cell))
+    else
+        (True, (state, cellCandidates state nextCell, nextCell))
+  where
+    bivalue = scanBivalue state
+    nextCell =
+        if vecNonZero (bivalue && allCellsMask) then
+            findFirstCell bivalue
+        else
+            selectBranchCell state
+
 nextBranch : Frame -> State -> (Bit, Frame, State)
 nextBranch (state, remaining, cell) child =
     if remaining == 0 then
