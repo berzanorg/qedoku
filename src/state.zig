@@ -192,17 +192,22 @@ fn extractBand(state: *const State, band: u8, out: *Grid) callconv(.c) void {
     if (band >= 3) return;
     const band_index: usize = band;
     const band_start: usize = band_index * band_cell_count;
+    // Expand each mask byte via SIMD shuffle instead of scalar u16-to-bool-vector bitcasts.
+    const bit_pos: @Vector(16, u8) = .{ 1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128 };
+    const zero16: @Vector(16, u8) = @splat(0);
+    const lo_shuf: [16]i32 = .{ 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1 };
+    const hi_shuf: [16]i32 = .{ 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3 };
     var lo: @Vector(16, u8) = @splat(0);
     var hi: @Vector(16, u8) = @splat(0);
     var d: usize = side_length;
     while (d > 0) {
         d -= 1;
-        const mask = state.candidates[d][band_index] & kernels.all_band_cells;
+        const bytes: @Vector(4, u8) = @bitCast(state.candidates[d][band_index]);
+        const lo_bytes = @shuffle(u8, bytes, bytes, lo_shuf);
+        const hi_bytes = @shuffle(u8, bytes, bytes, hi_shuf);
         const digit_vec: @Vector(16, u8) = @splat(@intCast(d + 1));
-        const lo_bits: @Vector(16, bool) = @bitCast(@as(u16, @truncate(mask)));
-        const hi_bits: @Vector(16, bool) = @bitCast(@as(u16, @truncate(mask >> 16)));
-        lo = @select(u8, lo_bits, digit_vec, lo);
-        hi = @select(u8, hi_bits, digit_vec, hi);
+        lo = @select(u8, (lo_bytes & bit_pos) != zero16, digit_vec, lo);
+        hi = @select(u8, (hi_bytes & bit_pos) != zero16, digit_vec, hi);
     }
     const lo_arr: [16]u8 = lo;
     const hi_arr: [16]u8 = hi;
