@@ -239,35 +239,44 @@ inline fn keepSingleBit(v: BandVec) BandVec {
     return @select(u32, (v & (v -% one)) == zero, v, zero);
 }
 
+const band_row_mask: BandVec = .{ row_bits, row_bits, row_bits, 0 };
+const band_triad_mask: BandVec = .{ triad_bits, triad_bits, triad_bits, 0 };
+const band_box_col_0_mask: BandVec = .{ box_col_0_bits, box_col_0_bits, box_col_0_bits, 0 };
+const band_box_col_1_mask: BandVec = .{ box_col_1_bits, box_col_1_bits, box_col_1_bits, 0 };
+const band_box_col_2_mask: BandVec = .{ box_col_2_bits, box_col_2_bits, box_col_2_bits, 0 };
+
+// Cyclic 4-lane rotations emit ext.16b on ARM64 and vpshufd on x86_64; lane 3 must be zero.
+inline fn otherBands(v: BandVec) BandVec {
+    const r1 = @shuffle(u32, v, v, [4]i32{ 1, 2, 3, 0 });
+    const r2 = @shuffle(u32, v, v, [4]i32{ 2, 3, 0, 1 });
+    const r3 = @shuffle(u32, v, v, [4]i32{ 3, 0, 1, 2 });
+    return r1 | r2 | r3;
+}
+
 /// Reports whether any row, column, or 3x3 box has zero remaining candidates for one digit.
 pub fn hasDigitHouseContradiction(candidates: BandVec) callconv(.c) bool {
-    const row_mask: BandVec = @splat(row_bits);
-    const r0 = candidates & row_mask;
-    const r1 = (candidates >> @splat(9)) & row_mask;
-    const r2 = (candidates >> @splat(18)) & row_mask;
-    const b0 = candidates & @as(BandVec, @splat(box_0_bits));
-    const b1 = candidates & @as(BandVec, @splat(box_1_bits));
-    const b2 = candidates & @as(BandVec, @splat(box_2_bits));
+    const r0 = candidates & band_row_mask;
+    const r1 = (candidates >> @splat(9)) & band_row_mask;
+    const r2 = (candidates >> @splat(18)) & band_row_mask;
 
     const band_one = r0 | r1 | r2;
-    const col_one = band_one[0] | band_one[1] | band_one[2];
+    const col_missing = band_row_mask & ~(band_one | otherBands(band_one));
+    const box_missing = band_triad_mask & ~(band_one | (band_one >> @splat(1)) | (band_one >> @splat(2)));
     const zero: BandVec = @splat(0);
     const ones: BandVec = @splat(~@as(u32, 0));
-    const any_zero = @select(u32, r0 == zero, ones, zero) |
+    const row_missing = @select(u32, r0 == zero, ones, zero) |
         @select(u32, r1 == zero, ones, zero) |
-        @select(u32, r2 == zero, ones, zero) |
-        @select(u32, b0 == zero, ones, zero) |
-        @select(u32, b1 == zero, ones, zero) |
-        @select(u32, b2 == zero, ones, zero);
-    return col_one != row_bits or (any_zero[0] | any_zero[1] | any_zero[2]) != 0;
+        @select(u32, r2 == zero, ones, zero);
+    const missing = (col_missing | box_missing | row_missing) & all_cells_mask;
+    const words: @Vector(2, u64) = @bitCast(missing);
+    return (words[0] | words[1]) != 0;
 }
 
 /// Returns the bitmask of unassigned hidden singles for one digit across all rows, boxes, and columns.
 pub fn scanHiddenSinglesForDigit(candidates: BandVec, assigned: BandVec) callconv(.c) BandVec {
-    const row_mask: BandVec = @splat(row_bits);
-    const r0 = candidates & row_mask;
-    const r1 = (candidates >> @splat(9)) & row_mask;
-    const r2 = (candidates >> @splat(18)) & row_mask;
+    const r0 = candidates & band_row_mask;
+    const r1 = (candidates >> @splat(9)) & band_row_mask;
+    const r2 = (candidates >> @splat(18)) & band_row_mask;
 
     const row_singles = keepSingleBit(r0) |
         (keepSingleBit(r1) << @splat(9)) |
@@ -279,14 +288,9 @@ pub fn scanHiddenSinglesForDigit(candidates: BandVec, assigned: BandVec) callcon
 
     const band_one = r0 | r1 | r2;
     const band_two = (r0 & r1) | ((r0 | r1) & r2);
-    const o0 = band_one[0];
-    const o1 = band_one[1];
-    const o2 = band_one[2];
-    const col_one = o0 | o1 | o2;
-    const col_two = band_two[0] | band_two[1] | band_two[2] | (o0 & o1) | ((o0 | o1) & o2);
-    const col_unique = col_one & ~col_two;
-    const col_band = col_unique | (col_unique << 9) | (col_unique << 18);
-    const col_singles = candidates & @as(BandVec, @splat(col_band));
+    const col_unique = band_one & ~band_two & ~otherBands(band_one);
+    const col_band = col_unique | (col_unique << @splat(9)) | (col_unique << @splat(18));
+    const col_singles = candidates & col_band;
 
     const unassigned = ~assigned & all_cells_mask;
     return (row_singles | box_singles | col_singles) & unassigned;
@@ -333,27 +337,12 @@ pub fn reduceBoxLineForDigit(candidates: BandVec) callconv(.c) BandVec {
         (clear_r1 << @splat(9)) |
         (clear_r2 << @splat(18));
 
-    const band_one = r0 | r1 | r2;
-    const o0 = band_one[0];
-    const o1 = band_one[1];
-    const o2 = band_one[2];
-
-    const box_col_point = keepSingleBit(band_one & @as(BandVec, @splat(box_col_0_bits))) |
-        keepSingleBit(band_one & @as(BandVec, @splat(box_col_1_bits))) |
-        keepSingleBit(band_one & @as(BandVec, @splat(box_col_2_bits)));
-    const bp0 = box_col_point[0];
-    const bp1 = box_col_point[1];
-    const bp2 = box_col_point[2];
-
-    var bp_other: BandVec = @splat(0);
-    bp_other[0] = bp1 | bp2;
-    bp_other[1] = bp0 | bp2;
-    bp_other[2] = bp0 | bp1;
-
-    var col_only: BandVec = @splat(0);
-    col_only[0] = o0 & ~(o1 | o2);
-    col_only[1] = o1 & ~(o0 | o2);
-    col_only[2] = o2 & ~(o0 | o1);
+    const band_one = (r0 | r1 | r2) & band_row_mask;
+    const box_col_point = keepSingleBit(band_one & band_box_col_0_mask) |
+        keepSingleBit(band_one & band_box_col_1_mask) |
+        keepSingleBit(band_one & band_box_col_2_mask);
+    const bp_other = otherBands(box_col_point) & band_row_mask;
+    const col_only = band_one & ~otherBands(band_one);
 
     const col_row_clear = bp_other | otherColsInBox(col_only);
     const col_clear = col_row_clear | (col_row_clear << @splat(9)) | (col_row_clear << @splat(18));
