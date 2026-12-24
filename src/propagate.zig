@@ -15,6 +15,7 @@ const all_digits_mask: u16 = 0x1FF;
 // Skip locked-candidate scans on dense roots and endgame branch states dominated by bivalue search.
 pub const root_box_line_max_assigned: u8 = 29;
 pub const branch_box_line_min_unassigned: u8 = 32;
+pub const propagate_ok: u8 = 0xFF;
 
 /// Assigns one unassigned naked single, reporting progress, completion, or contradiction.
 pub fn stepNakedSingle(state: *State) callconv(.c) StepStatus {
@@ -129,6 +130,7 @@ inline fn drainNakedSingles(
     assigned: *BandVec,
     hidden_dirty: *u16,
     box_dirty: *u16,
+    conflict: *u8,
 ) StepStatus {
     // Pairwise tree reduction halves the critical-path latency of one/two.
     const o01 = candidates[0] | candidates[1];
@@ -152,7 +154,10 @@ inline fn drainNakedSingles(
     const two = t07 | (o07 & candidates[8]);
 
     const empty = all_cells_mask & ~one;
-    if (hasAnyBit(empty)) return .contradiction;
+    if (hasAnyBit(empty)) {
+        conflict.* = kernels.findFirstCell(empty);
+        return .contradiction;
+    }
 
     const unassigned = ~assigned.* & all_cells_mask;
     const singles = one & ~two & unassigned;
@@ -170,7 +175,10 @@ inline fn drainNakedSingles(
                 const bit: u6 = @intCast(@ctz(low_bands));
                 low_bands &= low_bands - 1;
                 const digit_words: @Vector(2, u64) = @bitCast(candidates[d]);
-                if ((digit_words[0] & (@as(u64, 1) << bit)) == 0) return .contradiction;
+                if ((digit_words[0] & (@as(u64, 1) << bit)) == 0) {
+                    conflict.* = @intCast(@as(usize, bit) - (@as(usize, bit >> 5) * 5));
+                    return .contradiction;
+                }
                 // Band 0 occupies bits 0..26 and band 1 occupies bits 32..58 (5-bit gap).
                 const cell: usize = @as(usize, bit) - (@as(usize, bit >> 5) * 5);
                 candidates[d] &= state_mod.peer_clear_masks[cell];
@@ -178,7 +186,10 @@ inline fn drainNakedSingles(
             while (band_2 != 0) {
                 const bit: u5 = @intCast(@ctz(band_2));
                 band_2 &= band_2 - 1;
-                if ((candidates[d][2] & (@as(u32, 1) << bit)) == 0) return .contradiction;
+                if ((candidates[d][2] & (@as(u32, 1) << bit)) == 0) {
+                    conflict.* = @intCast(2 * band_cell_count + @as(usize, bit));
+                    return .contradiction;
+                }
                 candidates[d] &= state_mod.peer_clear_masks[2 * band_cell_count + @as(usize, bit)];
             }
             hidden_dirty.* |= digit_bit;
@@ -255,13 +266,17 @@ inline fn drainHiddenSingles(
     assigned: *BandVec,
     hidden_dirty: *u16,
     box_dirty: *u16,
+    conflict: *u8,
 ) StepStatus {
     var progress = false;
     while (hidden_dirty.* != 0) {
         const d: usize = @ctz(hidden_dirty.*);
         hidden_dirty.* &= hidden_dirty.* - 1;
         const cand_d = digitCandidates(candidates, d);
-        if (kernels.hasDigitHouseContradiction(cand_d)) return .contradiction;
+        if (kernels.hasDigitHouseContradiction(cand_d)) {
+            conflict.* = @intCast(cell_count + d);
+            return .contradiction;
+        }
         const singles = kernels.scanHiddenSinglesForDigit(cand_d, assigned.*);
         const words: @Vector(2, u64) = @bitCast(singles);
         var low_bands = words[0];
@@ -272,7 +287,10 @@ inline fn drainHiddenSingles(
                 low_bands &= low_bands - 1;
                 const bit_mask: u64 = @as(u64, 1) << bit;
                 const digit_words: @Vector(2, u64) = @bitCast(digitCandidates(candidates, d));
-                if ((digit_words[0] & bit_mask) == 0) return .contradiction;
+                if ((digit_words[0] & bit_mask) == 0) {
+                    conflict.* = @intCast(cell_count + d);
+                    return .contradiction;
+                }
                 const assigned_words: @Vector(2, u64) = @bitCast(assigned.*);
                 if ((assigned_words[0] & bit_mask) != 0) continue;
                 const cell: usize = @as(usize, bit) - (@as(usize, bit >> 5) * 5);
@@ -283,7 +301,10 @@ inline fn drainHiddenSingles(
                 const bit: u5 = @intCast(@ctz(band_2));
                 band_2 &= band_2 - 1;
                 const bit_mask: u32 = @as(u32, 1) << bit;
-                if ((digitCandidates(candidates, d)[2] & bit_mask) == 0) return .contradiction;
+                if ((digitCandidates(candidates, d)[2] & bit_mask) == 0) {
+                    conflict.* = @intCast(cell_count + d);
+                    return .contradiction;
+                }
                 if ((assigned.*[2] & bit_mask) != 0) continue;
                 const cell: usize = 2 * band_cell_count + @as(usize, bit);
                 assignHiddenSingle(candidates, assigned, hidden_dirty, box_dirty, cell, d, bit_mask);
@@ -321,23 +342,24 @@ fn propagateState(
     destination: *State,
     initial_dirty: u16,
     min_box_unassigned: u8,
-) bool {
+) u8 {
     var candidates = initial_candidates;
     var assigned = initial_assigned;
     var hidden_dirty: u16 = initial_dirty;
     var box_dirty: u16 = initial_dirty;
+    var conflict: u8 = propagate_ok;
 
     while (true) {
-        switch (drainNakedSingles(&candidates, &assigned, &hidden_dirty, &box_dirty)) {
+        switch (drainNakedSingles(&candidates, &assigned, &hidden_dirty, &box_dirty, &conflict)) {
             .progress => continue,
-            .contradiction => return false,
+            .contradiction => return conflict,
             .done => {},
         }
         if ((assigned[0] & assigned[1] & assigned[2] & all_band_cells) == all_band_cells) break;
 
-        switch (drainHiddenSingles(&candidates, &assigned, &hidden_dirty, &box_dirty)) {
+        switch (drainHiddenSingles(&candidates, &assigned, &hidden_dirty, &box_dirty, &conflict)) {
             .progress => continue,
-            .contradiction => return false,
+            .contradiction => return conflict,
             .done => {},
         }
         if (box_dirty == 0) break;
@@ -350,7 +372,7 @@ fn propagateState(
         destination.candidates[d] = candidates[d];
     }
     destination.assigned = assigned;
-    return true;
+    return propagate_ok;
 }
 
 /// Repeatedly propagates forced assignments and locked candidates until fixpoint or contradiction.
@@ -366,6 +388,11 @@ pub fn propagateWithDirty(state: *State, initial_dirty: u16) bool {
 
 /// Propagates from a 9-bit dirty digit mask with an explicit locked-candidate unassigned cutoff.
 pub fn propagateWithDirtyMin(state: *State, initial_dirty: u16, min_box_unassigned: u8) bool {
+    return propagateWithDirtyConflict(state, initial_dirty, min_box_unassigned) == propagate_ok;
+}
+
+/// Propagates from a 9-bit dirty digit mask, returning `propagate_ok` or the contradicting cell or digit.
+pub fn propagateWithDirtyConflict(state: *State, initial_dirty: u16, min_box_unassigned: u8) u8 {
     var candidates: [side_length]BandVec = undefined;
     inline for (0..side_length) |d| {
         candidates[d] = state.candidates[d];
@@ -382,6 +409,18 @@ pub fn propagateAfterAssign(
     initial_dirty: u16,
     min_box_unassigned: u8,
 ) bool {
+    return propagateAfterAssignConflict(source, destination, cell, digit_index, initial_dirty, min_box_unassigned) == propagate_ok;
+}
+
+/// Assigns `digit_index` at `cell` and propagates, returning `propagate_ok` or the contradicting cell or digit.
+pub fn propagateAfterAssignConflict(
+    source: *const State,
+    destination: *State,
+    cell: usize,
+    digit_index: usize,
+    initial_dirty: u16,
+    min_box_unassigned: u8,
+) u8 {
     const cell_vec: BandVec = state_mod.cell_masks[cell];
     const peer_clear_vec: BandVec = state_mod.peer_clear_masks[cell];
     const clear_cell = ~cell_vec;
@@ -390,7 +429,7 @@ pub fn propagateAfterAssign(
     inline for (0..side_length) |d| {
         const current: BandVec = source.candidates[d];
         if (d == digit_index) {
-            if (!hasAnyBit(current & cell_vec)) return false;
+            if (!hasAnyBit(current & cell_vec)) return @intCast(cell);
             candidates[d] = current & peer_clear_vec;
         } else {
             candidates[d] = current & clear_cell;

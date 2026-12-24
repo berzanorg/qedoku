@@ -198,8 +198,95 @@ fn applyNakedPair(state: *State, cell: u8, partner: u8, d0: u8, d1: u8) callconv
     return true;
 }
 
+const ConflictWeights = struct {
+    house: [27]u16 = @splat(0),
+    digit: [side_length]u16 = @splat(0),
+
+    inline fn record(self: *ConflictWeights, conflict: u8) void {
+        if (conflict < cell_count) {
+            self.house[cell_row_index[conflict]] +|= 1;
+            self.house[cell_col_index[conflict]] +|= 1;
+            self.house[cell_box_index[conflict]] +|= 1;
+        } else if (conflict < cell_count + side_length) {
+            self.digit[conflict - cell_count] +|= 2;
+        }
+    }
+
+    inline fn bonus(self: *const ConflictWeights, cell: u8, d0: usize, d1: usize) u32 {
+        return @as(u32, self.house[cell_row_index[cell]]) +
+            @as(u32, self.house[cell_col_index[cell]]) +
+            @as(u32, self.house[cell_box_index[cell]]) +
+            @as(u32, self.digit[d0]) +
+            @as(u32, self.digit[d1]);
+    }
+};
+
+const cell_row_index: [cell_count]u8 = blk: {
+    var table: [cell_count]u8 = undefined;
+    for (0..cell_count) |c| table[c] = @intCast(c / side_length);
+    break :blk table;
+};
+const cell_col_index: [cell_count]u8 = blk: {
+    var table: [cell_count]u8 = undefined;
+    for (0..cell_count) |c| table[c] = @intCast(side_length + (c % side_length));
+    break :blk table;
+};
+const cell_box_index: [cell_count]u8 = blk: {
+    var table: [cell_count]u8 = undefined;
+    for (0..cell_count) |c| table[c] = @intCast(2 * side_length + (c / band_cell_count) * 3 + ((c % side_length) / 3));
+    break :blk table;
+};
+
+// Scores bivalue cells combining naked-single triggers with conflict-driven house and digit weights.
+noinline fn initFrameWeighted(frame: *Frame, weights: *const ConflictWeights) bool {
+    const bivalue = kernels.scanBivalue(&frame.state);
+    const bv_count = countBandBits(bivalue);
+    if (bv_count == 0) return initFrame(frame);
+    if (bv_count == 1) {
+        const cell = kernels.findFirstCell(bivalue);
+        frame.cell = cell;
+        frame.remaining = kernels.cellCandidates(&frame.state, cell);
+        return true;
+    }
+
+    var best_cell: u8 = cell_count;
+    var best_cands: u16 = 0;
+    var best_score: u32 = 0;
+
+    inline for (0..3) |band| {
+        var mask = bivalue[band] & all_band_cells;
+        if (mask != 0) {
+            for (0..3) |_| {
+                if (mask == 0) break;
+                const bit: u5 = @intCast(@ctz(mask));
+                mask &= mask - 1;
+                const cell: u8 = @intCast(band * band_cell_count + bit);
+                const cands = bandCellCandidates(&frame.state, @intCast(band), bit);
+                const rem = cands & (cands -% 1);
+                if (cands == 0 or rem == 0) continue;
+                const d0: usize = @ctz(cands);
+                const d1: usize = @ctz(rem);
+                if (d0 >= side_length or d1 >= side_length) continue;
+
+                const c01: BandVec = @as(BandVec, frame.state.candidates[d0]) | @as(BandVec, frame.state.candidates[d1]);
+                const score = @as(u32, scoreBivaluePeers(c01, bivalue, cell)) * 3 + weights.bonus(cell, d0, d1);
+                if (best_cell == cell_count or score > best_score) {
+                    best_score = score;
+                    best_cell = cell;
+                    best_cands = cands;
+                }
+            }
+        }
+    }
+
+    if (best_cell == cell_count) return initFrame(frame);
+    frame.cell = best_cell;
+    frame.remaining = best_cands;
+    return true;
+}
+
 // Initializes `frame` or eliminates a naked pair on sparse states, returning the pair's dirty digit mask.
-noinline fn initFrameOrPair(frame: *Frame) u16 {
+noinline fn initFrameOrPair(frame: *Frame, weights: *const ConflictWeights) u16 {
     const bivalue = kernels.scanBivalue(&frame.state);
     if (!hasAnyBit(bivalue & all_cells_mask)) {
         if (!initFrame(frame)) frame.cell = cell_count;
@@ -208,7 +295,7 @@ noinline fn initFrameOrPair(frame: *Frame) u16 {
 
     var best_cell: u8 = cell_count;
     var best_cands: u16 = 0;
-    var best_score: u8 = 0;
+    var best_score: u32 = 0;
 
     inline for (0..3) |band| {
         var mask = bivalue[band] & all_band_cells;
@@ -237,7 +324,7 @@ noinline fn initFrameOrPair(frame: *Frame) u16 {
                     }
                 }
 
-                const score = scoreBivaluePeers(c0 | c1, bivalue, cell);
+                const score = @as(u32, scoreBivaluePeers(c0 | c1, bivalue, cell)) * 3 + weights.bonus(cell, d0, d1);
                 if (best_cell == cell_count or score > best_score) {
                     best_score = score;
                     best_cell = cell;
@@ -279,12 +366,14 @@ pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
         propagate_mod.branch_box_line_min_unassigned;
     if (!propagate_mod.propagate(&stack[0].state)) return 0;
 
+    var weights: ConflictWeights = undefined;
     if (is_dense) {
         if (allCellsAssigned(&stack[0].state) or !initFrameFast(&stack[0])) {
             state_mod.extractSolution(&stack[0].state, out);
             return 1;
         }
     } else {
+        weights = .{};
         while (true) {
             if (allCellsAssigned(&stack[0].state)) {
                 state_mod.extractSolution(&stack[0].state, out);
@@ -297,7 +386,7 @@ pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
                 }
                 break;
             }
-            const pair_dirty = initFrameOrPair(&stack[0]);
+            const pair_dirty = initFrameOrPair(&stack[0], &weights);
             if (pair_dirty != 0) {
                 if (!propagate_mod.propagateWithDirtyMin(&stack[0].state, pair_dirty, 0)) return 0;
                 continue;
@@ -331,14 +420,16 @@ pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
         const is_last_branch = next_remaining == 0;
         const target_index = if (is_last_branch) depth - 1 else depth;
         const target = &stack[target_index];
-        if (!propagate_mod.propagateAfterAssign(
+        const conflict = propagate_mod.propagateAfterAssignConflict(
             &parent.state,
             &target.state,
             cell,
             digit_index,
             dirty,
             branch_min_box,
-        )) {
+        );
+        if (conflict != propagate_mod.propagate_ok) {
+            if (!is_dense) weights.record(conflict);
             if (is_last_branch) depth -= 1;
             continue;
         }
@@ -353,12 +444,14 @@ pub fn solve(puzzle: *const Grid, limit: u8, out: *Grid) callconv(.c) u8 {
                     break;
                 }
                 if (countBandBits(target.state.assigned) > naked_pair_max_assigned) {
-                    if (!initFrame(target)) target_solved = true;
+                    if (!initFrameWeighted(target, &weights)) target_solved = true;
                     break;
                 }
-                const pair_dirty = initFrameOrPair(target);
+                const pair_dirty = initFrameOrPair(target, &weights);
                 if (pair_dirty != 0) {
-                    if (!propagate_mod.propagateWithDirtyMin(&target.state, pair_dirty, branch_min_box)) {
+                    const pair_conflict = propagate_mod.propagateWithDirtyConflict(&target.state, pair_dirty, branch_min_box);
+                    if (pair_conflict != propagate_mod.propagate_ok) {
+                        weights.record(pair_conflict);
                         pair_ok = false;
                         break;
                     }
