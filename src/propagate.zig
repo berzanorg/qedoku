@@ -188,28 +188,62 @@ inline fn drainNakedSingles(
     return .progress;
 }
 
+// Constant-index switches keep all nine candidate vectors in registers without a stack array.
+inline fn digitCandidates(candidates: *const [side_length]BandVec, digit_index: usize) BandVec {
+    return switch (digit_index) {
+        0 => candidates[0],
+        1 => candidates[1],
+        2 => candidates[2],
+        3 => candidates[3],
+        4 => candidates[4],
+        5 => candidates[5],
+        6 => candidates[6],
+        7 => candidates[7],
+        else => candidates[8],
+    };
+}
+
+inline fn setDigitCandidates(
+    candidates: *[side_length]BandVec,
+    digit_index: usize,
+    value: BandVec,
+) void {
+    switch (digit_index) {
+        0 => candidates[0] = value,
+        1 => candidates[1] = value,
+        2 => candidates[2] = value,
+        3 => candidates[3] = value,
+        4 => candidates[4] = value,
+        5 => candidates[5] = value,
+        6 => candidates[6] = value,
+        7 => candidates[7] = value,
+        else => candidates[8] = value,
+    }
+}
+
 inline fn assignHiddenSingle(
     candidates: *[side_length]BandVec,
     assigned: *BandVec,
     hidden_dirty: *u16,
     box_dirty: *u16,
     cell: usize,
-    comptime digit_index: usize,
+    digit_index: usize,
     bit_mask: anytype,
 ) void {
     const cell_vec: BandVec = state_mod.cell_masks[cell];
+    const peer_clear_vec: BandVec = state_mod.peer_clear_masks[cell];
     const clear_cell = ~cell_vec;
     var dirty: u16 = @as(u16, 1) << @intCast(digit_index);
-    candidates[digit_index] &= state_mod.peer_clear_masks[cell];
     inline for (0..side_length) |other_digit| {
+        const is_target: @Vector(4, bool) = @splat(other_digit == digit_index);
         if (other_digit != digit_index) {
             const had_candidate = if (@TypeOf(bit_mask) == u64) blk: {
                 const other_words: @Vector(2, u64) = @bitCast(candidates[other_digit]);
                 break :blk (other_words[0] & bit_mask) != 0;
             } else (candidates[other_digit][2] & bit_mask) != 0;
             dirty |= @as(u16, @intFromBool(had_candidate)) << @intCast(other_digit);
-            candidates[other_digit] &= clear_cell;
         }
+        candidates[other_digit] &= @select(u32, is_target, peer_clear_vec, clear_cell);
     }
     assigned.* |= cell_vec;
     hidden_dirty.* |= dirty;
@@ -222,43 +256,40 @@ inline fn drainHiddenSingles(
     hidden_dirty: *u16,
     box_dirty: *u16,
 ) StepStatus {
-    if (hidden_dirty.* == 0) return .done;
-
     var progress = false;
-    inline for (0..side_length) |d| {
-        const digit_bit: u16 = @as(u16, 1) << @intCast(d);
-        if ((hidden_dirty.* & digit_bit) != 0) {
-            hidden_dirty.* &= ~digit_bit;
-            if (kernels.hasDigitHouseContradiction(candidates[d])) return .contradiction;
-            const singles = kernels.scanHiddenSinglesForDigit(candidates[d], assigned.*);
-            const words: @Vector(2, u64) = @bitCast(singles);
-            var low_bands = words[0];
-            var band_2: u32 = @truncate(words[1]);
-            if ((low_bands | band_2) != 0) {
-                while (low_bands != 0) {
-                    const bit: u6 = @intCast(@ctz(low_bands));
-                    low_bands &= low_bands - 1;
-                    const bit_mask: u64 = @as(u64, 1) << bit;
-                    const digit_words: @Vector(2, u64) = @bitCast(candidates[d]);
-                    if ((digit_words[0] & bit_mask) == 0) return .contradiction;
-                    const assigned_words: @Vector(2, u64) = @bitCast(assigned.*);
-                    if ((assigned_words[0] & bit_mask) != 0) continue;
-                    const cell: usize = @as(usize, bit) - (@as(usize, bit >> 5) * 5);
-                    assignHiddenSingle(candidates, assigned, hidden_dirty, box_dirty, cell, d, bit_mask);
-                    progress = true;
-                }
-                while (band_2 != 0) {
-                    const bit: u5 = @intCast(@ctz(band_2));
-                    band_2 &= band_2 - 1;
-                    const bit_mask: u32 = @as(u32, 1) << bit;
-                    if ((candidates[d][2] & bit_mask) == 0) return .contradiction;
-                    if ((assigned.*[2] & bit_mask) != 0) continue;
-                    const cell: usize = 2 * band_cell_count + @as(usize, bit);
-                    assignHiddenSingle(candidates, assigned, hidden_dirty, box_dirty, cell, d, bit_mask);
-                    progress = true;
-                }
-                if (progress) break;
+    while (hidden_dirty.* != 0) {
+        const d: usize = @ctz(hidden_dirty.*);
+        hidden_dirty.* &= hidden_dirty.* - 1;
+        const cand_d = digitCandidates(candidates, d);
+        if (kernels.hasDigitHouseContradiction(cand_d)) return .contradiction;
+        const singles = kernels.scanHiddenSinglesForDigit(cand_d, assigned.*);
+        const words: @Vector(2, u64) = @bitCast(singles);
+        var low_bands = words[0];
+        var band_2: u32 = @truncate(words[1]);
+        if ((low_bands | band_2) != 0) {
+            while (low_bands != 0) {
+                const bit: u6 = @intCast(@ctz(low_bands));
+                low_bands &= low_bands - 1;
+                const bit_mask: u64 = @as(u64, 1) << bit;
+                const digit_words: @Vector(2, u64) = @bitCast(digitCandidates(candidates, d));
+                if ((digit_words[0] & bit_mask) == 0) return .contradiction;
+                const assigned_words: @Vector(2, u64) = @bitCast(assigned.*);
+                if ((assigned_words[0] & bit_mask) != 0) continue;
+                const cell: usize = @as(usize, bit) - (@as(usize, bit >> 5) * 5);
+                assignHiddenSingle(candidates, assigned, hidden_dirty, box_dirty, cell, d, bit_mask);
+                progress = true;
             }
+            while (band_2 != 0) {
+                const bit: u5 = @intCast(@ctz(band_2));
+                band_2 &= band_2 - 1;
+                const bit_mask: u32 = @as(u32, 1) << bit;
+                if ((digitCandidates(candidates, d)[2] & bit_mask) == 0) return .contradiction;
+                if ((assigned.*[2] & bit_mask) != 0) continue;
+                const cell: usize = 2 * band_cell_count + @as(usize, bit);
+                assignHiddenSingle(candidates, assigned, hidden_dirty, box_dirty, cell, d, bit_mask);
+                progress = true;
+            }
+            if (progress) break;
         }
     }
     return if (progress) .progress else .done;
@@ -269,20 +300,16 @@ inline fn drainBoxLine(
     hidden_dirty: *u16,
     box_dirty: *u16,
 ) bool {
-    if (box_dirty.* == 0) return false;
-
     var progress = false;
-    inline for (0..side_length) |d| {
-        const digit_bit: u16 = @as(u16, 1) << @intCast(d);
-        if ((box_dirty.* & digit_bit) != 0) {
-            box_dirty.* &= ~digit_bit;
-            const prev = candidates[d];
-            const next = kernels.reduceBoxLineForDigit(prev);
-            if (hasAnyBit((prev ^ next) & all_cells_mask)) {
-                candidates[d] = next;
-                hidden_dirty.* |= digit_bit;
-                progress = true;
-            }
+    while (box_dirty.* != 0) {
+        const d: usize = @ctz(box_dirty.*);
+        box_dirty.* &= box_dirty.* - 1;
+        const prev = digitCandidates(candidates, d);
+        const next = kernels.reduceBoxLineForDigit(prev);
+        if (hasAnyBit((prev ^ next) & all_cells_mask)) {
+            setDigitCandidates(candidates, d, next);
+            hidden_dirty.* |= @as(u16, 1) << @intCast(d);
+            progress = true;
         }
     }
     return progress;
@@ -313,10 +340,8 @@ fn propagateState(
             .contradiction => return false,
             .done => {},
         }
-        if (min_box_unassigned > 0) {
-            const unassigned = ~assigned & all_cells_mask;
-            if (countBits(unassigned) < min_box_unassigned) break;
-        }
+        if (box_dirty == 0) break;
+        if (min_box_unassigned > 0 and countBits(assigned) > cell_count - min_box_unassigned) break;
         if (drainBoxLine(&candidates, &hidden_dirty, &box_dirty)) continue;
         break;
     }
