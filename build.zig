@@ -80,8 +80,12 @@ pub fn build(b: *std.Build) void {
     assemble_bitcode_cmd.addFileArg(bitcode_compat_ir);
 
     const install_bitcode = b.addInstallFile(bitcode, "bitcode/qedoku.bc");
-    const bitcode_step = b.step("bitcode", "Emit LLVM bitcode");
-    bitcode_step.dependOn(&install_bitcode.step);
+    const verify_cmd = b.addSystemCommand(&.{"saw"});
+    verify_cmd.addFileArg(b.path("saw/verify.saw"));
+    verify_cmd.addFileInput(b.path("saw/Qedoku.cry"));
+    verify_cmd.step.dependOn(&install_bitcode.step);
+    const verify_step = b.step("verify", "Verify LLVM bitcode against Cryptol specs");
+    verify_step.dependOn(&verify_cmd.step);
 
     // Emit unoptimized and optimized IR for leaf kernels only, since Alive2 is intraprocedural.
     const emit_kernels_ir_cmd = b.addSystemCommand(&.{
