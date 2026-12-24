@@ -55,10 +55,11 @@
           settings = {
             on-unmatched = "fatal";
             excludes = [
-              # Cryptol, Lean 4, SAW, and benchmark shims do not have formatters.
+              # Cryptol, Lean 4, SAW, benchmark shims and the banner do not have formatters.
               "*.cry"
               "*.lean"
               "*.saw"
+              "banner.png"
               "bench/shims.cpp"
               ".gitignore"
               "flake.lock"

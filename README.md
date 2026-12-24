@@ -2,6 +2,8 @@
 
 The fastest formally verified 9x9 Sudoku solver.
 
+![Qedoku, the fastest formally verified 9x9 Sudoku solver](banner.png)
+
 Written in Zig with no heap allocations and 128-bit SIMD bitboards. Lean 4 proves the algorithm is
 sound, complete, terminates, and checks uniqueness. SAW and Cryptol (with Bitwuzla) prove the
 compiled LLVM bitcode matches the reference specs. Alive2 checks that LLVM's `-OReleaseFast`
