@@ -79,22 +79,36 @@ fn applyClueBatch(
     return true;
 }
 
-fn stepInitMask4(
-    mask_ptr: *u8,
+fn stepInitMask16(
+    mask_ptr: *u16,
     ok: *u8,
     candidates: *[side_length][4]u32,
     placed: *[side_length][4]u32,
     puzzle: *const Grid,
     base: u8,
 ) callconv(.c) bool {
-    const mask = mask_ptr.* & 0x0F;
-    if (mask == 0 or ok.* == 0 or base > cell_count - 4) return false;
-    const offset: u3 = @intCast(@ctz(mask));
+    const mask = mask_ptr.*;
+    if (mask == 0 or ok.* == 0 or base > cell_count - 16) return false;
+    const offset: u4 = @intCast(@ctz(mask));
     mask_ptr.* = mask & (mask - 1);
     const cell: u8 = base + offset;
     if (!applyClueBatch(true, candidates, placed, cell, puzzle[cell])) {
         ok.* = 0;
         return false;
+    }
+    return true;
+}
+
+fn stepInitMask16x4(
+    mask_ptr: *u16,
+    ok: *u8,
+    candidates: *[side_length][4]u32,
+    placed: *[side_length][4]u32,
+    puzzle: *const Grid,
+    base: u8,
+) callconv(.c) bool {
+    for (0..4) |_| {
+        if (!stepInitMask16(mask_ptr, ok, candidates, placed, puzzle, base)) return false;
     }
     return true;
 }
@@ -106,19 +120,19 @@ fn nonZeroMask16(puzzle: *const Grid, base: u8) callconv(.c) u16 {
     return @bitCast(v != zero16);
 }
 
-fn initMask4(
+fn initMask16(
     ok: bool,
     candidates: *[side_length][4]u32,
     placed: *[side_length][4]u32,
     puzzle: *const Grid,
     base: u8,
-    mask: u8,
+    mask: u16,
 ) callconv(.c) bool {
-    var active = mask & 0x0F;
-    if (!ok or active == 0 or base > cell_count - 4) return ok;
+    var active = mask;
+    if (!ok or active == 0 or base > cell_count - 16) return ok;
     var ok_byte: u8 = 1;
     for (0..4) |_| {
-        if (!stepInitMask4(&active, &ok_byte, candidates, placed, puzzle, base)) break;
+        if (!stepInitMask16x4(&active, &ok_byte, candidates, placed, puzzle, base)) break;
     }
     return ok_byte != 0;
 }
@@ -133,20 +147,7 @@ fn initChunk(
     if (!ok or base > cell_count - 16) return ok;
     const active = nonZeroMask16(puzzle, base);
     if (active == 0) return true;
-    var cur_ok = true;
-    if ((active & 0x000F) != 0) {
-        cur_ok = initMask4(cur_ok, candidates, placed, puzzle, base, @truncate(active));
-    }
-    if ((active & 0x00F0) != 0) {
-        cur_ok = initMask4(cur_ok, candidates, placed, puzzle, base + 4, @truncate(active >> 4));
-    }
-    if ((active & 0x0F00) != 0) {
-        cur_ok = initMask4(cur_ok, candidates, placed, puzzle, base + 8, @truncate(active >> 8));
-    }
-    if ((active & 0xF000) != 0) {
-        cur_ok = initMask4(cur_ok, candidates, placed, puzzle, base + 12, @truncate(active >> 12));
-    }
-    return cur_ok;
+    return initMask16(true, candidates, placed, puzzle, base, active);
 }
 
 /// Initializes `out` from `puzzle`, returning `false` on an invalid clue or immediate contradiction.
@@ -167,14 +168,10 @@ pub fn initState(puzzle: *const Grid, out: *State) callconv(.c) bool {
         assigned |= @as(BandVec, placed[d]);
     }
     const unassigned = ~assigned;
-    var local: State = .{
-        .candidates = undefined,
-        .assigned = assigned,
-    };
     inline for (0..side_length) |d| {
-        local.candidates[d] = (@as(BandVec, candidates[d]) & unassigned) | @as(BandVec, placed[d]);
+        out.candidates[d] = (@as(BandVec, candidates[d]) & unassigned) | @as(BandVec, placed[d]);
     }
-    out.* = local;
+    out.assigned = assigned;
     return ok;
 }
 

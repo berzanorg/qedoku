@@ -132,49 +132,47 @@ applyClueBatch (ok, candidates, placed) (cell, clue) =
     nextCands = [ if i == d then (candidates @ i) && peers else candidates @ i | i <- [0..8] ]
     nextPlaced = [ if i == d then (placed @ i) || mask else placed @ i | i <- [0..8] ]
 
-ctz8 : [8] -> [8]
-ctz8 x =
-    foldl (\acc i -> if ((x >> i) && 1) != 0 then i else acc) 8 [7, 6 .. 0]
-
-stepInitMask4 : ([8], [8], [9]BandVec, [9]BandVec) -> Grid -> [8] -> (Bit, [8], [8], [9]BandVec, [9]BandVec)
-stepInitMask4 (nz, ok, candidates, placed) puzzle base =
-    if (m == 0) || (ok == 0) || (base > 77) then (False, nz, ok, candidates, placed)
+stepInitMask16 : ([16], [8], [9]BandVec, [9]BandVec) -> Grid -> [8] -> (Bit, [16], [8], [9]BandVec, [9]BandVec)
+stepInitMask16 (nz, ok, candidates, placed) puzzle base =
+    if (nz == 0) || (ok == 0) || (base > 65) then (False, nz, ok, candidates, placed)
     else if nextOk then (True, nextNz, ok, nextCands, nextPlaced)
     else (False, nextNz, 0, nextCands, nextPlaced)
   where
-    m = nz && 0x0f
-    off = ctz8 m
-    nextNz = m && (m - 1)
+    off = ctz16 nz
+    nextNz = nz && (nz - 1)
     cell = base + off
     (nextOk, nextCands, nextPlaced) = applyClueBatch (True, candidates, placed) (cell, puzzle @ cell)
+
+stepInitMask16x4 : ([16], [8], [9]BandVec, [9]BandVec) -> Grid -> [8] -> (Bit, [16], [8], [9]BandVec, [9]BandVec)
+stepInitMask16x4 (nz, ok, candidates, placed) puzzle base =
+    foldl step (True, nz, ok, candidates, placed) ([0..3] : [4][8])
+  where
+    step (cont, curMask, curOk, curCands, curPlaced) _ =
+        if ~cont then (False, curMask, curOk, curCands, curPlaced)
+        else stepInitMask16 (curMask, curOk, curCands, curPlaced) puzzle base
 
 nonZeroMask16 : Grid -> [8] -> [16]
 nonZeroMask16 puzzle base =
     if base > 65 then 0
     else foldl (||) (0 : [16]) [ if (puzzle @ (base + i)) != 0 then (1 : [16]) << i else 0 | i <- [0..15] ]
 
-initMask4 : (Bit, [9]BandVec, [9]BandVec) -> Grid -> [8] -> [8] -> (Bit, [9]BandVec, [9]BandVec)
-initMask4 (ok, candidates, placed) puzzle base mask =
-    if ~ok || (active == 0) || (base > 77) then (ok, candidates, placed)
+initMask16 : (Bit, [9]BandVec, [9]BandVec) -> Grid -> [8] -> [16] -> (Bit, [9]BandVec, [9]BandVec)
+initMask16 (ok, candidates, placed) puzzle base mask =
+    if ~ok || (mask == 0) || (base > 65) then (ok, candidates, placed)
     else (finalOk != 0, finalCands, finalPlaced)
   where
-    active = mask && 0x0f
     step (cont, curMask, curOk, curCands, curPlaced) _ =
         if ~cont then (False, curMask, curOk, curCands, curPlaced)
-        else stepInitMask4 (curMask, curOk, curCands, curPlaced) puzzle base
-    (_, _, finalOk, finalCands, finalPlaced) = foldl step (True, active, 1, candidates, placed) ([0..3] : [4][8])
+        else stepInitMask16x4 (curMask, curOk, curCands, curPlaced) puzzle base
+    (_, _, finalOk, finalCands, finalPlaced) = foldl step (True, mask, 1, candidates, placed) ([0..3] : [4][8])
 
 initChunk : (Bit, [9]BandVec, [9]BandVec) -> Grid -> [8] -> (Bit, [9]BandVec, [9]BandVec)
 initChunk (ok, candidates, placed) puzzle base =
     if ~ok || (base > 65) then (ok, candidates, placed)
-    else if nz == 0 then (True, candidates, placed)
-    else if (nz && 0xf000) != 0 then initMask4 (ok2, c2, p2) puzzle (base + 12) (drop (nz >> 12) : [8])
-    else (ok2, c2, p2)
+    else if active == 0 then (True, candidates, placed)
+    else initMask16 (True, candidates, placed) puzzle base active
   where
-    nz = nonZeroMask16 puzzle base
-    (ok0, c0, p0) = if (nz && 0x000f) != 0 then initMask4 (True, candidates, placed) puzzle base (drop nz : [8]) else (True, candidates, placed)
-    (ok1, c1, p1) = if (nz && 0x00f0) != 0 then initMask4 (ok0, c0, p0) puzzle (base + 4) (drop (nz >> 4) : [8]) else (ok0, c0, p0)
-    (ok2, c2, p2) = if (nz && 0x0f00) != 0 then initMask4 (ok1, c1, p1) puzzle (base + 8) (drop (nz >> 8) : [8]) else (ok1, c1, p1)
+    active = nonZeroMask16 puzzle base
 
 initState : Grid -> (Bit, State)
 initState puzzle =
