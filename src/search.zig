@@ -535,3 +535,24 @@ test "applyNakedPair eliminates common peers and rejects no-ops" {
     try std.testing.expect(!applyNakedPair(&state, cell_count, 1, 0, 1));
     try std.testing.expect(!applyNakedPair(&state, 0, 1, side_length, 1));
 }
+
+test "ConflictWeights records cell house and digit contradictions" {
+    var weights: ConflictWeights = .{};
+    try std.testing.expectEqual(@as(u32, 0), weights.bonus(0, 0, 1));
+
+    // Cell 0 shares row 0 and box 0 with cell 1, and only row 0 with cell 3.
+    weights.record(0);
+    try std.testing.expectEqual(@as(u32, 3), weights.bonus(0, 0, 1));
+    try std.testing.expectEqual(@as(u32, 2), weights.bonus(1, 0, 1));
+    try std.testing.expectEqual(@as(u32, 1), weights.bonus(3, 0, 1));
+    try std.testing.expectEqual(@as(u32, 0), weights.bonus(40, 0, 1));
+
+    // Digit-house contradictions add weight 2 to the contradicting digit.
+    weights.record(cell_count + 2);
+    try std.testing.expectEqual(@as(u32, 2), weights.bonus(40, 2, 5));
+    try std.testing.expectEqual(@as(u32, 0), weights.bonus(40, 3, 5));
+
+    // Out-of-range codes are ignored.
+    weights.record(propagate_mod.propagate_ok);
+    try std.testing.expectEqual(@as(u32, 3), weights.bonus(0, 0, 1));
+}

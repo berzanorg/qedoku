@@ -541,3 +541,23 @@ test "propagateAfterAssign propagates into destination and leaves it unchanged o
     try std.testing.expect(propagateAfterAssign(&source, &source, 0, right_digit_index, all_digits_mask, branch_box_line_min_unassigned));
     try std.testing.expectEqual(destination, source);
 }
+
+test "propagateAfterAssignConflict reports cell and digit contradictions" {
+    var puzzle = kernels.test_valid_solution;
+    puzzle[0] = 0;
+    puzzle[1] = 0;
+
+    var source: State = undefined;
+    try std.testing.expect(state_mod.initState(&puzzle, &source));
+
+    const wrong_digit_index: usize = if (kernels.test_valid_solution[0] == 1) 1 else 0;
+    var destination: State = undefined;
+    const conflict = propagateAfterAssignConflict(&source, &destination, 0, wrong_digit_index, all_digits_mask, branch_box_line_min_unassigned);
+    try std.testing.expect(conflict < cell_count + side_length);
+
+    const right_digit_index: usize = kernels.test_valid_solution[0] - 1;
+    try std.testing.expectEqual(
+        propagate_ok,
+        propagateAfterAssignConflict(&source, &destination, 0, right_digit_index, all_digits_mask, branch_box_line_min_unassigned),
+    );
+}
