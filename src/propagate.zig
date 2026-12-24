@@ -12,6 +12,8 @@ const State = kernels.State;
 const StepStatus = kernels.StepStatus;
 
 const all_digits_mask: u16 = 0x1FF;
+// Skip locked-candidate scans during branch search once endgame states are bivalue-dominated.
+const branch_box_line_min_unassigned: u8 = 44;
 
 /// Assigns one unassigned naked single, reporting progress, completion, or contradiction.
 pub fn stepNakedSingle(state: *State) callconv(.c) StepStatus {
@@ -114,6 +116,11 @@ pub fn stepPropagate(state: *State) callconv(.c) StepStatus {
 inline fn hasAnyBit(v: BandVec) bool {
     const words: @Vector(2, u64) = @bitCast(v);
     return (words[0] | words[1]) != 0;
+}
+
+inline fn countBits(mask: BandVec) u8 {
+    const words: @Vector(2, u64) = @bitCast(mask);
+    return @as(u8, @popCount(words[0])) + @popCount(words[1]);
 }
 
 inline fn drainNakedSingles(
@@ -285,6 +292,7 @@ fn propagateState(
     initial_assigned: BandVec,
     destination: *State,
     initial_dirty: u16,
+    min_box_unassigned: u8,
 ) bool {
     var candidates = initial_candidates;
     var assigned = initial_assigned;
@@ -303,6 +311,10 @@ fn propagateState(
             .progress => continue,
             .contradiction => return false,
             .done => {},
+        }
+        if (min_box_unassigned > 0) {
+            const unassigned = ~assigned & all_cells_mask;
+            if (countBits(unassigned) < min_box_unassigned) break;
         }
         if (drainBoxLine(&candidates, &hidden_dirty, &box_dirty)) continue;
         break;
@@ -326,7 +338,7 @@ pub fn propagateWithDirty(state: *State, initial_dirty: u16) bool {
     inline for (0..side_length) |d| {
         candidates[d] = state.candidates[d];
     }
-    return propagateState(candidates, state.assigned, state, initial_dirty);
+    return propagateState(candidates, state.assigned, state, initial_dirty, 0);
 }
 
 /// Assigns `digit_index` at `cell` from `source` in registers and propagates, writing `destination` only on success.
@@ -352,7 +364,7 @@ pub fn propagateAfterAssign(
         }
     }
     const assigned: BandVec = @as(BandVec, source.assigned) | cell_vec;
-    return propagateState(candidates, assigned, destination, initial_dirty);
+    return propagateState(candidates, assigned, destination, initial_dirty, branch_box_line_min_unassigned);
 }
 
 test "propagateNakedSingles solves forced cells and detects contradictions" {

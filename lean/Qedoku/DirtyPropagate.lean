@@ -90,10 +90,12 @@ def drainBoxLine (prop : PropagateState) : Bool × PropagateState :=
   if prop.boxDirty == 0 then (false, prop)
   else (List.finRange 9).foldl drainBoxLineDigit (false, prop)
 
+def branchBoxLineMinUnassigned : UInt8 := 44
+
 def allAssignedVec (a : BandVec) : Bool :=
   ((a ⟨0, by omega⟩ &&& a ⟨1, by omega⟩ &&& a ⟨2, by omega⟩ &&& allBandCells) == allBandCells)
 
-def stepPropagateDirty (prop : PropagateState) : StepStatus × PropagateState :=
+def stepPropagateDirty (minBoxUnassigned : UInt8) (prop : PropagateState) : StepStatus × PropagateState :=
   let (nakedSt, nakedProp) := drainNakedSingles prop
   if nakedSt != .done then
     (nakedSt, nakedProp)
@@ -103,20 +105,22 @@ def stepPropagateDirty (prop : PropagateState) : StepStatus × PropagateState :=
     let (hiddenSt, hiddenProp) := drainHiddenSingles nakedProp
     if hiddenSt != .done then
       (hiddenSt, hiddenProp)
+    else if minBoxUnassigned > 0 && unassignedCount hiddenProp.state < minBoxUnassigned.toNat then
+      (.done, hiddenProp)
     else
       let (changed, boxProp) := drainBoxLine hiddenProp
       if changed then (.progress, boxProp) else (.done, boxProp)
 
-def propagateDirtyFuel : Nat → PropagateState → Bool × State
+def propagateDirtyFuel (minBoxUnassigned : UInt8) : Nat → PropagateState → Bool × State
   | 0, prop => (false, prop.state)
   | fuel + 1, prop =>
-    match stepPropagateDirty prop with
-    | (.progress, nextProp) => propagateDirtyFuel fuel nextProp
+    match stepPropagateDirty minBoxUnassigned prop with
+    | (.progress, nextProp) => propagateDirtyFuel minBoxUnassigned fuel nextProp
     | (.done, nextProp) => (true, nextProp.state)
     | (.contradiction, nextProp) => (false, nextProp.state)
 
-def propagateWithDirty (state : State) (initialDirty : UInt16) : Bool × State :=
-  propagateDirtyFuel (progressMeasure state + 1)
+def propagateWithDirty (state : State) (initialDirty : UInt16) (minBoxUnassigned : UInt8 := 0) : Bool × State :=
+  propagateDirtyFuel minBoxUnassigned (progressMeasure state + 1)
     { state := state, hiddenDirty := initialDirty, boxDirty := initialDirty }
 
 private theorem assignCell_eq_of_false (state : State) (cell digit : UInt8)
@@ -728,8 +732,8 @@ private theorem drainBoxLineDigit_false_state (acc : Bool × PropagateState) (d 
     | true => simp at h1
     | false => simp at h1 ⊢; exact h1
 
-private theorem stepPropagateDirty_props (prop : PropagateState) :
-    let res := stepPropagateDirty prop
+private theorem stepPropagateDirty_props (minBoxUnassigned : UInt8) (prop : PropagateState) :
+    let res := stepPropagateDirty minBoxUnassigned prop
     (∀ d c, hasCellBit (res.2.state.candidates d) c = true → hasCellBit (prop.state.candidates d) c = true) ∧
     (progressMeasure res.2.state ≤ progressMeasure prop.state) ∧
     (res.1 = .progress → progressMeasure res.2.state < progressMeasure prop.state) ∧
@@ -776,77 +780,91 @@ private theorem stepPropagateDirty_props (prop : PropagateState) :
           fun p s hs hf => by simpa using hh.2.2.2.2 p s hs (hn.2.2.2.2.2 p s hs hf).2⟩
       | done =>
         simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
-        have hb := drainBoxLine_props hprop
-        rcases hbe : drainBoxLine hprop with ⟨chg, bprop⟩
-        rw [hbe] at hb
-        dsimp only at hb
-        cases chg with
-        | true =>
-          simp only [↓reduceIte]
-          exact ⟨fun d c hc => hn.1 d c (hh.1 d c (hb.1 d c hc)),
-            Nat.le_trans hb.2.1 (Nat.le_trans hh.2.1 hn.2.1),
-            (fun _ => Nat.lt_of_lt_of_le (hb.2.2.1 rfl) (Nat.le_trans hh.2.1 hn.2.1)),
+        have hEqH : hprop.state = nprop.state := by
+          have hfoldH : ∀ (ds : List (Fin 9)) (acc : StepStatus × PropagateState),
+              (ds.foldl drainHiddenDigit acc).1 = .done →
+              acc.1 = .done ∧ (ds.foldl drainHiddenDigit acc).2.state = acc.2.state := by
+            intro ds; induction ds with
+            | nil => intro acc ha; exact ⟨ha, rfl⟩
+            | cons d rest ih =>
+              intro acc hr
+              dsimp only [List.foldl] at hr ⊢
+              have h1 := ih _ hr
+              have h2 := drainHiddenDigit_done_state acc d h1.1
+              exact ⟨h2.1, h1.2.trans h2.2⟩
+          unfold drainHiddenSingles at hhe
+          by_cases h0 : (nprop.hiddenDirty == 0) = true
+          · simp only [h0, ↓reduceIte] at hhe; cases hhe; rfl
+          · simp only [h0, Bool.false_eq_true, ↓reduceIte] at hhe
+            have := (hfoldH (List.finRange 9) (.done, nprop) (by rw [hhe])).2
+            rw [hhe] at this; exact this
+        by_cases hskip : (minBoxUnassigned > 0 && unassignedCount hprop.state < minBoxUnassigned.toNat) = true
+        · simp only [hskip, ↓reduceIte]
+          have hnoH : hasContradiction hprop.state = false := by
+            rw [hEqH]; exact hn.2.2.2.1 rfl
+          exact ⟨fun d c hc => hn.1 d c (hh.1 d c hc),
+            Nat.le_trans hh.2.1 hn.2.1,
             (fun h => by cases h),
+            (fun _ => hnoH),
             fun p h1 h2 =>
               have h1' := hn.2.2.2.2.1 p h1 h2
-              have h2' := hh.2.2.2.1 p h1'.1 h1'.2
-              hb.2.2.2.1 p h2'.1 h2'.2,
+              hh.2.2.2.1 p h1'.1 h1'.2,
             fun p s hs hf =>
-              ⟨(fun h => by cases h), hb.2.2.2.2 p s hs (hh.2.2.2.2 p s hs (hn.2.2.2.2.2 p s hs hf).2).2⟩⟩
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte]
-          have hEqB : bprop.state = hprop.state := by
-            have hfoldB : ∀ (ds : List (Fin 9)) (acc : Bool × PropagateState),
-                (ds.foldl drainBoxLineDigit acc).1 = false →
-                acc.1 = false ∧ (ds.foldl drainBoxLineDigit acc).2.state = acc.2.state := by
-              intro ds; induction ds with
-              | nil => intro acc ha; exact ⟨ha, rfl⟩
-              | cons d rest ih =>
-                intro acc hr
-                dsimp only [List.foldl] at hr ⊢
-                have h1 := ih _ hr
-                have h2 := drainBoxLineDigit_false_state acc d h1.1
-                exact ⟨h2.1, h1.2.trans h2.2⟩
-            unfold drainBoxLine at hbe
-            by_cases h0 : (hprop.boxDirty == 0) = true
-            · simp only [h0, ↓reduceIte] at hbe; cases hbe; rfl
-            · simp only [h0, Bool.false_eq_true, ↓reduceIte] at hbe
-              have := (hfoldB (List.finRange 9) (false, hprop) (by rw [hbe])).2
-              rw [hbe] at this; exact this
-          have hEqH : hprop.state = nprop.state := by
-            have hfoldH : ∀ (ds : List (Fin 9)) (acc : StepStatus × PropagateState),
-                (ds.foldl drainHiddenDigit acc).1 = .done →
-                acc.1 = .done ∧ (ds.foldl drainHiddenDigit acc).2.state = acc.2.state := by
-              intro ds; induction ds with
-              | nil => intro acc ha; exact ⟨ha, rfl⟩
-              | cons d rest ih =>
-                intro acc hr
-                dsimp only [List.foldl] at hr ⊢
-                have h1 := ih _ hr
-                have h2 := drainHiddenDigit_done_state acc d h1.1
-                exact ⟨h2.1, h1.2.trans h2.2⟩
-            unfold drainHiddenSingles at hhe
-            by_cases h0 : (nprop.hiddenDirty == 0) = true
-            · simp only [h0, ↓reduceIte] at hhe; cases hhe; rfl
-            · simp only [h0, Bool.false_eq_true, ↓reduceIte] at hhe
-              have := (hfoldH (List.finRange 9) (.done, nprop) (by rw [hhe])).2
-              rw [hhe] at this; exact this
-          have hnoB : hasContradiction bprop.state = false := by
-            rw [hEqB, hEqH]; exact hn.2.2.2.1 rfl
-          exact ⟨fun d c hc => hn.1 d c (hh.1 d c (hb.1 d c hc)),
-            Nat.le_trans hb.2.1 (Nat.le_trans hh.2.1 hn.2.1),
-            (fun h => by cases h),
-            (fun _ => hnoB),
-            fun p h1 h2 =>
-              have h1' := hn.2.2.2.2.1 p h1 h2
-              have h2' := hh.2.2.2.1 p h1'.1 h1'.2
-              hb.2.2.2.1 p h2'.1 h2'.2,
-            fun p s hs hf =>
-              ⟨(fun h => by cases h), hb.2.2.2.2 p s hs (hh.2.2.2.2 p s hs (hn.2.2.2.2.2 p s hs hf).2).2⟩⟩
+              ⟨(fun h => by cases h), (hh.2.2.2.2 p s hs (hn.2.2.2.2.2 p s hs hf).2).2⟩⟩
+        · simp only [hskip, Bool.false_eq_true, ↓reduceIte]
+          have hb := drainBoxLine_props hprop
+          rcases hbe : drainBoxLine hprop with ⟨chg, bprop⟩
+          rw [hbe] at hb
+          dsimp only at hb
+          cases chg with
+          | true =>
+            simp only [↓reduceIte]
+            exact ⟨fun d c hc => hn.1 d c (hh.1 d c (hb.1 d c hc)),
+              Nat.le_trans hb.2.1 (Nat.le_trans hh.2.1 hn.2.1),
+              (fun _ => Nat.lt_of_lt_of_le (hb.2.2.1 rfl) (Nat.le_trans hh.2.1 hn.2.1)),
+              (fun h => by cases h),
+              fun p h1 h2 =>
+                have h1' := hn.2.2.2.2.1 p h1 h2
+                have h2' := hh.2.2.2.1 p h1'.1 h1'.2
+                hb.2.2.2.1 p h2'.1 h2'.2,
+              fun p s hs hf =>
+                ⟨(fun h => by cases h), hb.2.2.2.2 p s hs (hh.2.2.2.2 p s hs (hn.2.2.2.2.2 p s hs hf).2).2⟩⟩
+          | false =>
+            simp only [Bool.false_eq_true, ↓reduceIte]
+            have hEqB : bprop.state = hprop.state := by
+              have hfoldB : ∀ (ds : List (Fin 9)) (acc : Bool × PropagateState),
+                  (ds.foldl drainBoxLineDigit acc).1 = false →
+                  acc.1 = false ∧ (ds.foldl drainBoxLineDigit acc).2.state = acc.2.state := by
+                intro ds; induction ds with
+                | nil => intro acc ha; exact ⟨ha, rfl⟩
+                | cons d rest ih =>
+                  intro acc hr
+                  dsimp only [List.foldl] at hr ⊢
+                  have h1 := ih _ hr
+                  have h2 := drainBoxLineDigit_false_state acc d h1.1
+                  exact ⟨h2.1, h1.2.trans h2.2⟩
+              unfold drainBoxLine at hbe
+              by_cases h0 : (hprop.boxDirty == 0) = true
+              · simp only [h0, ↓reduceIte] at hbe; cases hbe; rfl
+              · simp only [h0, Bool.false_eq_true, ↓reduceIte] at hbe
+                have := (hfoldB (List.finRange 9) (false, hprop) (by rw [hbe])).2
+                rw [hbe] at this; exact this
+            have hnoB : hasContradiction bprop.state = false := by
+              rw [hEqB, hEqH]; exact hn.2.2.2.1 rfl
+            exact ⟨fun d c hc => hn.1 d c (hh.1 d c (hb.1 d c hc)),
+              Nat.le_trans hb.2.1 (Nat.le_trans hh.2.1 hn.2.1),
+              (fun h => by cases h),
+              (fun _ => hnoB),
+              fun p h1 h2 =>
+                have h1' := hn.2.2.2.2.1 p h1 h2
+                have h2' := hh.2.2.2.1 p h1'.1 h1'.2
+                hb.2.2.2.1 p h2'.1 h2'.2,
+              fun p s hs hf =>
+                ⟨(fun h => by cases h), hb.2.2.2.2 p s hs (hh.2.2.2.2 p s hs (hn.2.2.2.2.2 p s hs hf).2).2⟩⟩
 
-private theorem propagateDirtyFuel_props :
+private theorem propagateDirtyFuel_props (minBoxUnassigned : UInt8) :
     ∀ (fuel : Nat) (prop : PropagateState),
-      let res := propagateDirtyFuel fuel prop
+      let res := propagateDirtyFuel minBoxUnassigned fuel prop
       (∀ d c, hasCellBit (res.2.candidates d) c = true → hasCellBit (prop.state.candidates d) c = true) ∧
       (progressMeasure res.2 ≤ progressMeasure prop.state) ∧
       (res.1 = true → hasContradiction res.2 = false) ∧
@@ -861,13 +879,13 @@ private theorem propagateDirtyFuel_props :
       fun _ h1 h2 => ⟨h1, h2⟩, (fun h => by omega)⟩
   | fuel + 1, prop => by
     unfold propagateDirtyFuel
-    have hs := stepPropagateDirty_props prop
-    rcases hse : stepPropagateDirty prop with ⟨st, nextProp⟩
+    have hs := stepPropagateDirty_props minBoxUnassigned prop
+    rcases hse : stepPropagateDirty minBoxUnassigned prop with ⟨st, nextProp⟩
     rw [hse] at hs
     dsimp only at hs
     cases st with
     | progress =>
-      have ih := propagateDirtyFuel_props fuel nextProp
+      have ih := propagateDirtyFuel_props minBoxUnassigned fuel nextProp
       have hlt := hs.2.2.1 rfl
       exact ⟨fun d c hc => hs.1 d c (ih.1 d c hc),
         Nat.le_trans ih.2.1 hs.2.1,
@@ -881,31 +899,34 @@ private theorem propagateDirtyFuel_props :
       exact ⟨hs.1, hs.2.1, (fun h => by cases h), hs.2.2.2.2.1,
         fun _ p s hsol hf => absurd rfl (hs.2.2.2.2.2 p s hsol hf).1⟩
 
-theorem propagateWithDirty_cand_subset (state : State) (dirty : UInt16) (d : Fin 9) (c : Fin 81)
-    (h : hasCellBit ((propagateWithDirty state dirty).2.candidates d) c = true) :
+theorem propagateWithDirty_cand_subset (state : State) (dirty : UInt16) (minBoxUnassigned : UInt8 := 0)
+    (d : Fin 9) (c : Fin 81)
+    (h : hasCellBit ((propagateWithDirty state dirty minBoxUnassigned).2.candidates d) c = true) :
     hasCellBit (state.candidates d) c = true :=
-  (propagateDirtyFuel_props (progressMeasure state + 1) _).1 d c h
+  (propagateDirtyFuel_props minBoxUnassigned (progressMeasure state + 1) _).1 d c h
 
-theorem propagateWithDirty_measure_le (state : State) (dirty : UInt16) :
-    progressMeasure (propagateWithDirty state dirty).2 ≤ progressMeasure state :=
-  (propagateDirtyFuel_props (progressMeasure state + 1) _).2.1
+theorem propagateWithDirty_measure_le (state : State) (dirty : UInt16) (minBoxUnassigned : UInt8 := 0) :
+    progressMeasure (propagateWithDirty state dirty minBoxUnassigned).2 ≤ progressMeasure state :=
+  (propagateDirtyFuel_props minBoxUnassigned (progressMeasure state + 1) _).2.1
 
-theorem propagateWithDirty_no_contradiction (state : State) (dirty : UInt16)
-    (hok : (propagateWithDirty state dirty).1 = true) :
-    hasContradiction (propagateWithDirty state dirty).2 = false :=
-  (propagateDirtyFuel_props (progressMeasure state + 1) _).2.2.1 hok
+theorem propagateWithDirty_no_contradiction (state : State) (dirty : UInt16) (minBoxUnassigned : UInt8 := 0)
+    (hok : (propagateWithDirty state dirty minBoxUnassigned).1 = true) :
+    hasContradiction (propagateWithDirty state dirty minBoxUnassigned).2 = false :=
+  (propagateDirtyFuel_props minBoxUnassigned (progressMeasure state + 1) _).2.2.1 hok
 
 theorem propagateWithDirty_consistent (puzzle : Grid) (state : State) (dirty : UInt16)
+    (minBoxUnassigned : UInt8 := 0)
     (hcons : StateConsistent state) (hmatch : StateMatchesPuzzle puzzle state) :
-    StateConsistent (propagateWithDirty state dirty).2 ∧
-    StateMatchesPuzzle puzzle (propagateWithDirty state dirty).2 :=
-  (propagateDirtyFuel_props (progressMeasure state + 1) _).2.2.2.1 puzzle hcons hmatch
+    StateConsistent (propagateWithDirty state dirty minBoxUnassigned).2 ∧
+    StateMatchesPuzzle puzzle (propagateWithDirty state dirty minBoxUnassigned).2 :=
+  (propagateDirtyFuel_props minBoxUnassigned (progressMeasure state + 1) _).2.2.2.1 puzzle hcons hmatch
 
 theorem propagateWithDirty_preserves (puzzle solution : Grid) (state : State) (dirty : UInt16)
+    (minBoxUnassigned : UInt8 := 0)
     (hsol : ValidSolution puzzle solution) (hfits : SolutionFitsState solution state) :
-    (propagateWithDirty state dirty).1 = true ∧
-    SolutionFitsState solution (propagateWithDirty state dirty).2 :=
-  (propagateDirtyFuel_props (progressMeasure state + 1)
+    (propagateWithDirty state dirty minBoxUnassigned).1 = true ∧
+    SolutionFitsState solution (propagateWithDirty state dirty minBoxUnassigned).2 :=
+  (propagateDirtyFuel_props minBoxUnassigned (progressMeasure state + 1)
     { state := state, hiddenDirty := dirty, boxDirty := dirty }).2.2.2.2
     (Nat.lt_succ_self _) puzzle solution hsol hfits
 

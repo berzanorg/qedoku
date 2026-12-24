@@ -30,10 +30,10 @@ def searchBranch (searchChild : State → List Grid) (state : State) (cell : UIn
     let (ok, child) := assignCell state cell (UInt8.ofNat (d.val + 1))
     (if ok then searchChild child else []) ++ searchBranch searchChild state cell rest
 
-def searchFuel : Nat → State → UInt16 → List Grid
-  | 0, _, _ => []
-  | fuel + 1, state, dirty =>
-    let (ok, pState) := propagateWithDirty state dirty
+def searchFuel : Nat → State → UInt16 → UInt8 → List Grid
+  | 0, _, _, _ => []
+  | fuel + 1, state, dirty, minBoxUnassigned =>
+    let (ok, pState) := propagateWithDirty state dirty minBoxUnassigned
     if !ok then
       []
     else
@@ -41,11 +41,11 @@ def searchFuel : Nat → State → UInt16 → List Grid
       if cell == 81 then
         [extractSolution pState]
       else
-        searchBranch (fun child => searchFuel fuel child (cellCandidates pState cell))
+        searchBranch (fun child => searchFuel fuel child (cellCandidates pState cell) branchBoxLineMinUnassigned)
           pState cell (List.finRange 9)
 
 def searchState (state : State) : List Grid :=
-  searchFuel (progressMeasure state + 1) state 0x1FF
+  searchFuel (progressMeasure state + 1) state 0x1FF 0
 
 def solve (puzzle : Grid) (limit : Nat) : Nat × Option Grid :=
   if limit == 0 then
@@ -78,14 +78,14 @@ private theorem searchBranch_congr (f g : State → List Grid) (state : State) (
       simp [hhead, hrest]
 
 private theorem searchFuel_eq_of_gt :
-    ∀ (fuel1 fuel2 : Nat) (state : State) (dirty : UInt16),
+    ∀ (fuel1 fuel2 : Nat) (state : State) (dirty : UInt16) (minBoxUnassigned : UInt8),
       progressMeasure state < fuel1 → progressMeasure state < fuel2 →
-      searchFuel fuel1 state dirty = searchFuel fuel2 state dirty
-  | 0, _, _, _, h1, _ => by omega
-  | _, 0, _, _, _, h2 => by omega
-  | fuel1 + 1, fuel2 + 1, state, dirty, h1, h2 => by
+      searchFuel fuel1 state dirty minBoxUnassigned = searchFuel fuel2 state dirty minBoxUnassigned
+  | 0, _, _, _, _, h1, _ => by omega
+  | _, 0, _, _, _, _, h2 => by omega
+  | fuel1 + 1, fuel2 + 1, state, dirty, minBoxUnassigned, h1, h2 => by
     unfold searchFuel
-    rcases hp : propagateWithDirty state dirty with ⟨ok, pState⟩
+    rcases hp : propagateWithDirty state dirty minBoxUnassigned with ⟨ok, pState⟩
     cases ok with
     | false => rfl
     | true =>
@@ -94,7 +94,7 @@ private theorem searchFuel_eq_of_gt :
       · simp [h81]
       · simp only [h81, Bool.false_eq_true, ↓reduceIte]
         have hpmLe : progressMeasure pState ≤ progressMeasure state := by
-          have := propagateWithDirty_measure_le state dirty
+          have := propagateWithDirty_measure_le state dirty minBoxUnassigned
           rw [hp] at this; exact this
         have hlt81 : (selectBranchCell pState).toNat < 81 := by
           have hle := selectBranchCell_le pState
@@ -110,11 +110,11 @@ private theorem searchFuel_eq_of_gt :
         intro d _ hok
         rw [← hcellByte] at hok ⊢
         have hlt := assignCell_measure_lt pState cellFin (UInt8.ofNat (d.val + 1)) hunass hok
-        exact searchFuel_eq_of_gt fuel1 fuel2 _ _ (by omega) (by omega)
+        exact searchFuel_eq_of_gt fuel1 fuel2 _ _ _ (by omega) (by omega)
 
 theorem searchState_unfold (state : State) :
     searchState state =
-      let (ok, pState) := propagateWithDirty state 0x1FF
+      let (ok, pState) := propagateWithDirty state 0x1FF 0
       if !ok then
         []
       else
@@ -122,11 +122,11 @@ theorem searchState_unfold (state : State) :
         if cell == 81 then
           [extractSolution pState]
         else
-          searchBranch (fun child => searchFuel (progressMeasure child + 1) child (cellCandidates pState cell))
+          searchBranch (fun child => searchFuel (progressMeasure child + 1) child (cellCandidates pState cell) branchBoxLineMinUnassigned)
             pState cell (List.finRange 9) := by
   unfold searchState
   rw [searchFuel]
-  rcases hp : propagateWithDirty state 0x1FF with ⟨ok, pState⟩
+  rcases hp : propagateWithDirty state 0x1FF 0 with ⟨ok, pState⟩
   cases ok with
   | false => rfl
   | true =>
@@ -135,7 +135,7 @@ theorem searchState_unfold (state : State) :
     · simp [h81]
     · simp only [h81, Bool.false_eq_true, ↓reduceIte]
       have hpmLe : progressMeasure pState ≤ progressMeasure state := by
-        have := propagateWithDirty_measure_le state 0x1FF
+        have := propagateWithDirty_measure_le state 0x1FF 0
         rw [hp] at this; exact this
       have hlt81 : (selectBranchCell pState).toNat < 81 := by
         have hle := selectBranchCell_le pState
@@ -151,7 +151,7 @@ theorem searchState_unfold (state : State) :
       intro d _ hok
       rw [← hcellByte] at hok ⊢
       have hlt := assignCell_measure_lt pState cellFin (UInt8.ofNat (d.val + 1)) hunass hok
-      exact searchFuel_eq_of_gt (progressMeasure state) _ _ _ (by omega) (by omega)
+      exact searchFuel_eq_of_gt (progressMeasure state) _ _ _ _ (by omega) (by omega)
 
 private theorem searchBranch_mem_iff (f : State → List Grid) (state : State) (cell : UInt8)
     (ds : List (Fin 9)) (sol : Grid) :
@@ -183,30 +183,30 @@ private theorem searchBranch_mem_iff (f : State → List Grid) (state : State) (
         · right; exact ⟨d', hd', hok, hmem⟩
 
 private theorem searchFuel_sound (puzzle : Grid) :
-    ∀ (fuel : Nat) (state : State) (dirty : UInt16),
+    ∀ (fuel : Nat) (state : State) (dirty : UInt16) (minBoxUnassigned : UInt8),
       StateConsistent state → StateMatchesPuzzle puzzle state →
-      ∀ sol ∈ searchFuel fuel state dirty, ValidSolution puzzle sol ∧ SolutionFitsState sol state
-  | 0, _, _, _, _, _, hmem => by simp [searchFuel] at hmem
-  | fuel + 1, state, dirty, hcons, hmatch, sol, hmem => by
+      ∀ sol ∈ searchFuel fuel state dirty minBoxUnassigned, ValidSolution puzzle sol ∧ SolutionFitsState sol state
+  | 0, _, _, _, _, _, _, hmem => by simp [searchFuel] at hmem
+  | fuel + 1, state, dirty, minBoxUnassigned, hcons, hmatch, sol, hmem => by
     unfold searchFuel at hmem
-    rcases hp : propagateWithDirty state dirty with ⟨ok, pState⟩
+    rcases hp : propagateWithDirty state dirty minBoxUnassigned with ⟨ok, pState⟩
     rw [hp] at hmem
     cases ok with
     | false => simp at hmem
     | true =>
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hmem
-      have hpCons := propagateWithDirty_consistent puzzle state dirty hcons hmatch
+      have hpCons := propagateWithDirty_consistent puzzle state dirty minBoxUnassigned hcons hmatch
       rw [hp] at hpCons
       have hpSub : ∀ (d : Fin 9) (c : Fin 81),
           hasCellBit (pState.candidates d) c = true → hasCellBit (state.candidates d) c = true := by
-        intro d c hc; have := propagateWithDirty_cand_subset state dirty d c; rw [hp] at this; exact this hc
+        intro d c hc; have := propagateWithDirty_cand_subset state dirty minBoxUnassigned d c; rw [hp] at this; exact this hc
       by_cases h81 : (selectBranchCell pState == 81) = true
       · simp only [h81, ↓reduceIte, List.mem_singleton] at hmem
         subst hmem
         have hEq81 : selectBranchCell pState = 81 := by simpa using h81
         have hall : AllAssigned pState := (selectBranchCell_eq_81_iff_allAssigned pState).mp hEq81
         have hno : hasContradiction pState = false := by
-          have := propagateWithDirty_no_contradiction state dirty (by rw [hp]); rw [hp] at this; exact this
+          have := propagateWithDirty_no_contradiction state dirty minBoxUnassigned (by rw [hp]); rw [hp] at this; exact this
         refine ⟨extractSolution_valid puzzle pState hpCons.1 hpCons.2 hall hno, ?_⟩
         exact solutionFitsState_of_cand_subset _ state pState hpSub
           (extractSolution_fits pState hpCons.1 hall hno)
@@ -215,7 +215,7 @@ private theorem searchFuel_sound (puzzle : Grid) :
         obtain ⟨d, _, _, hchildMem⟩ := hmem
         have hcCons := assignCell_consistent pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1)) hpCons.1
         have hcMatch := assignCell_matchesPuzzle puzzle pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1)) hpCons.2
-        have ⟨hvalid, hfitsChild⟩ := searchFuel_sound puzzle fuel _ _ hcCons hcMatch sol hchildMem
+        have ⟨hvalid, hfitsChild⟩ := searchFuel_sound puzzle fuel _ _ _ hcCons hcMatch sol hchildMem
         refine ⟨hvalid, ?_⟩
         exact solutionFitsState_of_cand_subset sol state pState hpSub
           (solutionFitsState_of_cand_subset sol pState _
@@ -225,26 +225,26 @@ theorem searchState_sound (puzzle : Grid) (state : State)
     (hcons : StateConsistent state) (hmatch : StateMatchesPuzzle puzzle state)
     (sol : Grid) (hmem : sol ∈ searchState state) :
     ValidSolution puzzle sol ∧ SolutionFitsState sol state :=
-  searchFuel_sound puzzle (progressMeasure state + 1) state 0x1FF hcons hmatch sol hmem
+  searchFuel_sound puzzle (progressMeasure state + 1) state 0x1FF 0 hcons hmatch sol hmem
 
 private theorem searchFuel_complete (puzzle solution : Grid) (hsol : ValidSolution puzzle solution) :
-    ∀ (fuel : Nat) (state : State) (dirty : UInt16),
+    ∀ (fuel : Nat) (state : State) (dirty : UInt16) (minBoxUnassigned : UInt8),
       progressMeasure state < fuel →
       StateConsistent state →
       SolutionFitsState solution state →
-      solution ∈ searchFuel fuel state dirty
-  | 0, _, _, hfuel, _, _ => by omega
-  | fuel + 1, state, dirty, hfuel, hcons, hfits => by
+      solution ∈ searchFuel fuel state dirty minBoxUnassigned
+  | 0, _, _, _, hfuel, _, _ => by omega
+  | fuel + 1, state, dirty, minBoxUnassigned, hfuel, hcons, hfits => by
     unfold searchFuel
-    have hp := propagateWithDirty_preserves puzzle solution state dirty hsol hfits
-    rcases hpeq : propagateWithDirty state dirty with ⟨ok, pState⟩
+    have hp := propagateWithDirty_preserves puzzle solution state dirty minBoxUnassigned hsol hfits
+    rcases hpeq : propagateWithDirty state dirty minBoxUnassigned with ⟨ok, pState⟩
     rw [hpeq] at hp
     dsimp only at hp
     have hok : ok = true := hp.1
     subst hok
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     have hpCons : StateConsistent pState := by
-      have hc := (propagateWithDirty_consistent (fun _ => 0) state dirty hcons (fun _ h => absurd rfl h)).1
+      have hc := (propagateWithDirty_consistent (fun _ => 0) state dirty minBoxUnassigned hcons (fun _ h => absurd rfl h)).1
       rw [hpeq] at hc; exact hc
     by_cases h81 : (selectBranchCell pState == 81) = true
     · simp only [h81, ↓reduceIte, List.mem_singleton]
@@ -270,20 +270,20 @@ private theorem searchFuel_complete (puzzle solution : Grid) (hsol : ValidSoluti
       have ha := assignCell_preserves puzzle solution pState cellFin hsol hp.2
       rw [hcellByte, ← hdEq] at ha
       have hpmLe : progressMeasure pState ≤ progressMeasure state := by
-        have := propagateWithDirty_measure_le state dirty; rw [hpeq] at this; exact this
+        have := propagateWithDirty_measure_le state dirty minBoxUnassigned; rw [hpeq] at this; exact this
       have hpmLt : progressMeasure (assignCell pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1))).2 <
           progressMeasure pState := by
         rw [← hcellByte]
         exact assignCell_measure_lt pState cellFin (UInt8.ofNat (d.val + 1)) hunass (by rw [hcellByte]; exact ha.1)
       refine ⟨d, List.mem_finRange d, ha.1, ?_⟩
-      exact searchFuel_complete puzzle solution hsol fuel _ _ (by omega)
+      exact searchFuel_complete puzzle solution hsol fuel _ _ _ (by omega)
         (assignCell_consistent pState _ _ hpCons) ha.2
 
 theorem searchState_complete (puzzle solution : Grid) (state : State)
     (hsol : ValidSolution puzzle solution) (hcons : StateConsistent state)
     (hfits : SolutionFitsState solution state) :
     solution ∈ searchState state :=
-  searchFuel_complete puzzle solution hsol (progressMeasure state + 1) state 0x1FF (by omega) hcons hfits
+  searchFuel_complete puzzle solution hsol (progressMeasure state + 1) state 0x1FF 0 (by omega) hcons hfits
 
 private theorem assignCell_solution_eq (state : State) (cell : Fin 81) (d : Fin 9) (sol : Grid)
     (hok : (assignCell state (UInt8.ofNat cell.val) (UInt8.ofNat (d.val + 1))).1 = true)
@@ -320,18 +320,18 @@ private theorem assignCell_solution_eq (state : State) (cell : Fin 81) (d : Fin 
   · cases hok
 
 private theorem searchFuel_nodup (puzzle : Grid) :
-    ∀ (fuel : Nat) (state : State) (dirty : UInt16),
+    ∀ (fuel : Nat) (state : State) (dirty : UInt16) (minBoxUnassigned : UInt8),
       StateConsistent state → StateMatchesPuzzle puzzle state →
-      (searchFuel fuel state dirty).Nodup
-  | 0, _, _, _, _ => by simp [searchFuel]
-  | fuel + 1, state, dirty, hcons, hmatch => by
+      (searchFuel fuel state dirty minBoxUnassigned).Nodup
+  | 0, _, _, _, _, _ => by simp [searchFuel]
+  | fuel + 1, state, dirty, minBoxUnassigned, hcons, hmatch => by
     unfold searchFuel
-    rcases hp : propagateWithDirty state dirty with ⟨ok, pState⟩
+    rcases hp : propagateWithDirty state dirty minBoxUnassigned with ⟨ok, pState⟩
     cases ok with
     | false => simp
     | true =>
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      have hpCons := propagateWithDirty_consistent puzzle state dirty hcons hmatch
+      have hpCons := propagateWithDirty_consistent puzzle state dirty minBoxUnassigned hcons hmatch
       rw [hp] at hpCons
       by_cases h81 : (selectBranchCell pState == 81) = true
       · simp [h81]
@@ -345,7 +345,7 @@ private theorem searchFuel_nodup (puzzle : Grid) :
         have hcellByte : UInt8.ofNat cellFin.val = selectBranchCell pState := by
           apply uint8_eq_of_toNat; rw [UInt8.toNat_ofNat']; dsimp [cellFin]; omega
         suffices hbranch : ∀ (ds : List (Fin 9)), ds.Nodup →
-            (searchBranch (fun child => searchFuel fuel child (cellCandidates pState (selectBranchCell pState)))
+            (searchBranch (fun child => searchFuel fuel child (cellCandidates pState (selectBranchCell pState)) branchBoxLineMinUnassigned)
               pState (selectBranchCell pState) ds).Nodup by
           exact hbranch (List.finRange 9) (List.nodup_finRange 9)
         intro ds hnd
@@ -366,15 +366,15 @@ private theorem searchFuel_nodup (puzzle : Grid) :
             have hcMatch : StateMatchesPuzzle puzzle child := by
               have h := assignCell_matchesPuzzle puzzle pState (selectBranchCell pState) (UInt8.ofNat (d.val + 1)) hpCons.2
               rw [ha] at h; exact h
-            refine ⟨searchFuel_nodup puzzle fuel child _ hcCons hcMatch, ih hndRest, ?_⟩
+            refine ⟨searchFuel_nodup puzzle fuel child _ _ hcCons hcMatch, ih hndRest, ?_⟩
             intro sol1 h1 sol2 h2 heq
             subst heq
             rw [searchBranch_mem_iff] at h2
             obtain ⟨d2, hd2Mem, ha2Ok, h2Mem⟩ := h2
-            have hfits1 := (searchFuel_sound puzzle fuel child _ hcCons hcMatch sol1 h1).2
+            have hfits1 := (searchFuel_sound puzzle fuel child _ _ hcCons hcMatch sol1 h1).2
             have hc2Cons := assignCell_consistent pState (selectBranchCell pState) (UInt8.ofNat (d2.val + 1)) hpCons.1
             have hc2Match := assignCell_matchesPuzzle puzzle pState (selectBranchCell pState) (UInt8.ofNat (d2.val + 1)) hpCons.2
-            have hfits2 := (searchFuel_sound puzzle fuel _ _ hc2Cons hc2Match sol1 h2Mem).2
+            have hfits2 := (searchFuel_sound puzzle fuel _ _ _ hc2Cons hc2Match sol1 h2Mem).2
             have hval1 : sol1 cellFin = UInt8.ofNat (d.val + 1) := by
               apply assignCell_solution_eq pState cellFin d sol1
               · rw [hcellByte, ha]
@@ -395,7 +395,7 @@ private theorem searchFuel_nodup (puzzle : Grid) :
 theorem searchState_nodup (puzzle : Grid) (state : State)
     (hcons : StateConsistent state) (hmatch : StateMatchesPuzzle puzzle state) :
     (searchState state).Nodup :=
-  searchFuel_nodup puzzle (progressMeasure state + 1) state 0x1FF hcons hmatch
+  searchFuel_nodup puzzle (progressMeasure state + 1) state 0x1FF 0 hcons hmatch
 
 theorem solve_sound (puzzle : Grid) (limit : Nat) (sol : Grid)
     (h : (solve puzzle limit).2 = some sol) :
